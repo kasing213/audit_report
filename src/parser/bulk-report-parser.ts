@@ -154,7 +154,7 @@ const SECTION_A_KEYS: Record<string, string> = {
 };
 
 // Lines inside Tel blocks and the reason list: never a counter.
-const NOT_A_COUNTER_LINE = /^\s*(?:[☎️☎]\s*)?(?:T\s*e?\s*l?\s*\d{0,2}\s*=|Nam(?:e)?\b|Pv\s*=|[a-jA-J][.)\s]*[ក-៿])/i;
+const NOT_A_COUNTER_LINE = /^\s*(?:[☎️☎]\s*)?(?:👉\s*)?(?:T\s*e?\s*l?\s*\d{0,2}\s*=|Nam(?:e)?\b|Pv\s*=|[a-jA-J][.)\s]*[ក-៿])/i;
 
 // The Nov 2026 template's lines the readers below can't place: `3.1` would be
 // read as item 3 (fake), `aCall in` has no marker separator, `f Other` would be
@@ -359,9 +359,9 @@ function parseTelBlockPartial(block: TelBlock, withReasons: boolean): SlotPartia
     warnings.push('Phone normalization failed');
   }
 
-  // `Nam=` is a common typo for `Name=`.
+  // `Nam=` is a common typo for `Name=`; some staff write `Name:`.
   let name: string | null = null;
-  const nameMatch = scanBody.match(/\bName?\s*=[ \t]*([^\n]+)/i);
+  const nameMatch = scanBody.match(/\bName?\s*[=:][ \t]*([^\n]+)/i);
   if (nameMatch) {
     const v = nameMatch[1].trim();
     if (v) name = v;
