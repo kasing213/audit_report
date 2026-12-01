@@ -127,3 +127,14 @@ test('template: a zero-width space inside a Khmer label still reads the total', 
   const zw = text.replace('សរុបឈ្មោះ', 'សរុប\u200Bឈ្មោះ').replace('ភ្ញៀវចូលគ្រប់ផេក', 'ភ្ញៀវ\u200Bចូលគ្រប់ផេក');
   assert.deepEqual(parseBulkReport(zw).summary.counters, expected);
 });
+
+test('template v3: "Name:" with a colon is read, the 👉Tel line is no stray counter', () => {
+  const text = template()
+    .replace('👉Tel1=', '👉Tel1=0960000000\n      Name:Test Customer')
+    .replace(/(Tel1=[\s\S]*?I\.ចាំរកថ្ងៃទំនេរមកមើល=)/, '$101');
+  const r = parseBulkReport(text);
+  assert.equal(r.drafts.length, 1);
+  assert.equal(r.drafts[0].customer_name, 'Test Customer');
+  assert.equal(r.drafts[0].reason_code, 'I');
+  assert.deepEqual(r.warnings, []);
+});
