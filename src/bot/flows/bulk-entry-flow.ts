@@ -280,7 +280,9 @@ export class BulkEntryFlow {
       lines.push('');
       const shown = drafts.slice(0, PREVIEW_DRAFT_LIMIT);
       for (const d of shown) {
-        const reason = d.reason_code ? formatReasonDisplay(d.reason_code) : '—';
+        // J (ផ្សេងៗ) carries its words in the note: show them, so staff see they were read.
+        const otherText = d.reason_code === 'J' && d.note ? `: ${d.note.slice(0, 80)}` : '';
+        const reason = d.reason_code ? `${formatReasonDisplay(d.reason_code)}${otherText}` : '—';
         const name = d.customer_name || '(no name)';
         const promise = d.promise_date ? ` · 📅 ${d.promise_date}` : '';
         const badge = badges.get(d) ? ` ${badges.get(d)}` : '';

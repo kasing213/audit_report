@@ -15,6 +15,7 @@ import './payment-tracker/startup-config.test';
 import './close-sell/close-sell-parser.test';
 import './bulk/bulk-report-parser.test';
 import './bulk/bulk-template.test';
+import './bulk/bulk-other-status.test';
 import './groups/closing-group.test';
 import './staff/staff-resolver.test';
 import './reports/follower-daily.test';
