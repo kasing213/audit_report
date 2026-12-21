@@ -481,9 +481,26 @@ function applyReasonList(merged: Map<number, SlotPartial>, region: string, warni
     const byPhone = phone
       ? Array.from(merged.values()).find(s => (s.customerPhone ?? '').split('/').includes(phone as string))
       : undefined;
-    const target = byPhone ?? merged.get(block.num);
-    if (!target) continue;
-    if (!target.reasons.length) target.reasons = reasons;
+    const bySlot = merged.get(block.num);
+    let target = byPhone ?? bySlot;
+    // An earlier line's number typed again (`Tel2= <Tel1's number>`): that
+    // number already has its reasons, so the slot number is what was meant.
+    if (byPhone && byPhone !== bySlot && byPhone.reasons.length && bySlot?.customerPhone && !bySlot.reasons.length) {
+      target = bySlot;
+    }
+    if (!target) {
+      // Reasons ticked on an empty slot (`Tel=0`) have no customer: nothing is lost.
+      if (phone) warnings.push(`Tel${block.num} (reasons): ${phone} is not in the Tel list; its reasons were not saved`);
+      continue;
+    }
+    // The number written only in the reason list (first list's `Tel2=` left
+    // empty) is still this slot's customer: without it the lead was not saved.
+    if (!target.customerPhone && phone) target.customerPhone = phone;
+    if (target.reasons.length) {
+      warnings.push(`Tel${block.num} (reasons): Tel${target.num} already has reasons; these were not used`);
+    } else {
+      target.reasons = reasons;
+    }
     target.sourceFragments.push(block.body.trim());
   }
 }

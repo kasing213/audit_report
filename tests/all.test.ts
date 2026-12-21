@@ -20,3 +20,4 @@ import './groups/closing-group.test';
 import './staff/staff-resolver.test';
 import './reports/follower-daily.test';
 import './reports/daily-excel.test';
+import './reports/bulk-reason-audit.test';
