@@ -307,6 +307,9 @@ function readPhone(value: string): string | null {
 interface MarkedReason {
   code: ReasonCode;
   value: string;
+  // Words after a label this reader doesn't know, with no `=`: kept out of
+  // the reasons and listed in the preview instead of being dropped.
+  unplaced?: boolean;
 }
 
 // The a-j labels as the bulk template and staff write them (hidden characters
@@ -326,27 +329,28 @@ const HIDDEN_CHARS = /[\u200b-\u200d\ufeff]/g;
 const LETTER_MARK = /^[ \t]*([a-jA-J])(?:[ \t]*(?:[.):\/-]|\ufe0f?\u20e3)[ \t]*|[ \t]+|(?=[ \t]*[=＝]))/;
 
 /**
- * One reason line, or null when the line is not a reason. The letter decides
- * the code; with no letter, a known label at the line start does
- * (`ផ្សេងៗ = មើលហើយគិតសិន` is J). After a known label the value may follow
- * `=`, `:`, `＝` or just a space, so words are kept, not only numbers.
+ * One reason line, or null when the line is not a reason. A known label
+ * decides the code (`ផ្សេងៗ = មើលហើយគិតសិន` is J, also as `I.ផ្សេងៗ=`, the
+ * close-sell list's letter); otherwise the letter does. After a known label
+ * the value may follow `=`, `:`, `៖`, `＝` or just a space, so words are
+ * kept, not only numbers.
  */
 function readReasonLine(raw: string): MarkedReason | null {
   const line = raw.replace(HIDDEN_CHARS, '');
   const mark = LETTER_MARK.exec(line);
   const rest = mark ? line.slice(mark[0].length) : line.replace(/^[ \t]*(?:(?:👉|[•*-])[ \t]*)?/u, '');
   const label = REASON_LABELS.find(([l]) => rest.startsWith(l));
-  const code = mark ? REASON_LETTER_TO_CODE[mark[1].toLowerCase()] : label?.[1];
+  const code = label?.[1] ?? (mark ? REASON_LETTER_TO_CODE[mark[1].toLowerCase()] : undefined);
   if (!code) return null;
-  let value: string;
   if (label) {
-    value = rest.slice(label[0].length).replace(/^[ \t)]*(?:[=:＝][ \t]*)?/, '');
-  } else {
-    // A label this list doesn't know: the value is after `=`, or a number after a space.
-    const m = rest.match(/^[^=＝\n]*?[ \t]*(?:[=＝][ \t]*(.*?)|[ \t]+(\d+))?[ \t]*$/);
-    value = m ? (m[1] ?? m[2] ?? '') : '';
+    const value = rest.slice(label[0].length).replace(/^[ \t)]*(?:[=:＝៖][ \t]*)?/, '');
+    return { code, value: value.trim() };
   }
-  return { code, value: value.trim() };
+  // A label this list doesn't know: the value is after `=`, or a number after a space.
+  const m = rest.match(/^[^=＝\n]*?[ \t]*(?:[=＝][ \t]*(.*?)|[ \t]+(\d+))?[ \t]*$/);
+  const value = (m ? (m[1] ?? m[2] ?? '') : '').trim();
+  const unplaced = !value && !/[=＝]/.test(rest) && /\S[ \t]+\S/.test(rest.trim());
+  return { code, value, unplaced };
 }
 
 /** Every a-j line with a value other than empty or 0, in order. */
@@ -354,23 +358,27 @@ function readReasons(body: string): MarkedReason[] {
   const out: MarkedReason[] = [];
   for (const line of body.split('\n')) {
     const r = readReasonLine(line);
-    if (r && r.value && r.value !== '0') out.push(r);
+    if (r && !r.unplaced && r.value && r.value !== '0') out.push(r);
   }
   return out;
 }
 
 /**
- * Plain words in a Tel block that no reader takes: not a reason, Name or Pv,
- * and not a `label=value`, numbered or Connected-by line (the counter reader
- * owns those). They were dropped without a word before, so the preview now
- * lists them (e.g. `មើលហើយគិតសិន` typed under an empty `j.ផ្សេងៗ=`).
+ * Words in a Tel block that no reader takes: not a reason, Name or Pv, and not
+ * a numbered or Connected-by line or a `label=` with an empty or number value
+ * (the counter reader owns those). They were dropped without a word before,
+ * so the preview now lists them (e.g. `មើលហើយគិតសិន` typed under an empty
+ * `j.ផ្សេងៗ=`, or `j.ផ្សេង មើលហើយគិតសិន` with a misspelt label).
  */
 function unreadSlotLines(body: string): string[] {
   return body.split('\n').slice(1)
     .map(l => l.replace(HIDDEN_CHARS, '').trim())
     .filter(l => /[A-Za-z\u1780-\u17FF]/.test(l))
-    .filter(l => !/[=＝]/.test(l) && !/^\d+\s*[./)]/.test(l) && !/Connected by/i.test(l))
-    .filter(l => !readReasonLine(l) && !/^(?:👉\s*)?(?:Nam(?:e)?\b|Pv\b)/iu.test(l));
+    .filter(l => !/[=＝][ \t]*\d*[ \t]*$/.test(l) && !/^\d+\s*[./)]/.test(l) && !/Connected by/i.test(l))
+    .filter(l => {
+      const r = readReasonLine(l);
+      return (!r || r.unplaced) && !/^(?:👉\s*)?(?:Nam(?:e)?\b|Pv\b|T[ \t]*e?[ \t]*l?[ \t]*\d)/iu.test(l);
+    });
 }
 
 interface SlotPartial {

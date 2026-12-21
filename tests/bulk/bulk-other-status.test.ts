@@ -123,3 +123,25 @@ test('other status: the preview warns about a line it could not place', () => {
   const preview: string = flow.buildPreview(parseBulkReport(report(`   j.ផ្សេងៗ=\n   ${STATUS}`)), null);
   assert.match(preview, new RegExp(`⚠️.*Tel1: line not read: ${STATUS}`));
 });
+
+test('other status: I.ផ្សេងៗ (the close-sell list letter) is J, words kept', () => {
+  const lead = tel1(report(`   I.ផ្សេងៗ=${STATUS}`));
+  assert.equal(lead.reason_code, 'J');
+  assert.equal(lead.note, STATUS);
+});
+
+test('other status: the Khmer colon ៖ works like =', () => {
+  const lead = tel1(report(`   j.ផ្សេងៗ៖ ${STATUS}`));
+  assert.equal(lead.reason_code, 'J');
+  assert.equal(lead.note, STATUS);
+});
+
+test('other status: a misspelt label with words after a space is warned about', () => {
+  const r = parseBulkReport(report(`   j.ផ្សេង ${STATUS}`));
+  assert.ok(r.warnings.some(w => w.includes('Tel1') && w.includes(STATUS)), r.warnings.join(' | '));
+});
+
+test('other status: a label=words line no reader knows is warned about', () => {
+  const r = parseBulkReport(report(`   ផ្សេង = ${STATUS}`));
+  assert.ok(r.warnings.some(w => w.includes('Tel1') && w.includes(STATUS)), r.warnings.join(' | '));
+});
