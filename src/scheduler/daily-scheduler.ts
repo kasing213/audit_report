@@ -1,14 +1,17 @@
 import * as cron from 'node-cron';
 import { JpgReportGenerator } from '../reports/jpg-report';
+import { DailyExcelReportGenerator } from '../reports/daily-excel-report';
 import { Logger } from '../utils/logger';
 import { getDateNDaysAgo, getTodayDate } from '../utils/time';
 
 export class DailyScheduler {
   private jpgGenerator: JpgReportGenerator;
+  private excelGenerator = new DailyExcelReportGenerator();
   private telegramChatId: string;
   private groupId?: string;
   private groupName?: string;
   private sendReportCallback?: (chatId: string, buffer: Buffer, filename: string, caption?: string) => Promise<void>;
+  private sendDocumentCallback?: (chatId: string, buffer: Buffer, filename: string, caption?: string) => Promise<void>;
 
   constructor(telegramChatId: string, groupId?: string, groupName?: string) {
     this.jpgGenerator = new JpgReportGenerator();
@@ -25,6 +28,31 @@ export class DailyScheduler {
 
   public setSendReportCallback(callback: (chatId: string, buffer: Buffer, filename: string, caption?: string) => Promise<void>): void {
     this.sendReportCallback = callback;
+  }
+
+  /** Sends the daily Excel (one sheet per salesperson) as a file. */
+  public setSendDocumentCallback(callback: (chatId: string, buffer: Buffer, filename: string, caption?: string) => Promise<void>): void {
+    this.sendDocumentCallback = callback;
+  }
+
+  /**
+   * The day's Excel, after the pictures. Its own failure is logged and never
+   * stops the pictures; nothing is sent on a day with no entries.
+   * ENABLE_DAILY_EXCEL=false turns it off.
+   */
+  private async sendDailyExcel(dateString: string, reportTimezone: string): Promise<boolean> {
+    if ((process.env.ENABLE_DAILY_EXCEL || '').toLowerCase() === 'false') return false;
+    if (!this.sendDocumentCallback) return false;
+    try {
+      const file = await this.excelGenerator.generate(dateString, reportTimezone);
+      if (!file) return false;
+      await this.sendDocumentCallback(this.telegramChatId, file.buffer, file.filename, file.caption);
+      Logger.info(`Daily Excel sent for ${dateString} to chat ${this.telegramChatId} (${file.salespeople.length} sheet(s))`);
+      return true;
+    } catch (error) {
+      Logger.error(`Failed to build/send daily Excel for ${dateString}`, error as Error);
+      return false;
+    }
   }
 
   /**
@@ -65,7 +93,12 @@ export class DailyScheduler {
       const dateString = getDateNDaysAgo(1, reportTimezone); // yesterday in Cambodia time
 
       Logger.info(`Generating scheduled per-follower daily report for entries on ${dateString}`);
-      await this.sendFollowerReports(dateString, reportTimezone);
+      try {
+        await this.sendFollowerReports(dateString, reportTimezone);
+      } catch (error) {
+        Logger.error('Failed to generate/send daily report', error as Error);
+      }
+      await this.sendDailyExcel(dateString, reportTimezone);
     } catch (error) {
       Logger.error('Failed to generate/send daily report', error as Error);
     }

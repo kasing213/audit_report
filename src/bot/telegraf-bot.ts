@@ -16,6 +16,7 @@ import { GroupConfigManager } from '../utils/group-config';
 import { chatRole, describeChat, routePaste, WRONG_GROUP_REPLY } from './routing';
 import { isInlineExpired } from './actions/inline-edit-delete';
 import { JpgReportGenerator } from '../reports/jpg-report';
+import { DailyExcelReportGenerator } from '../reports/daily-excel-report';
 import { getDateNDaysAgo } from '../utils/time';
 import dotenv from 'dotenv';
 
@@ -159,6 +160,34 @@ export class TelegrafBotService {
       } catch (error) {
         Logger.error('Error handling /daily command', error as Error);
         await ctx.reply('❌ Failed to build the daily report.');
+      }
+    });
+
+    // /dailyexcel [YYYY-MM-DD] - the day's Excel, one sheet per salesperson
+    // (default yesterday), sent to the chat that asked. Only in summary/audit chat.
+    this.bot.command('dailyexcel', async (ctx: Context) => {
+      try {
+        if (!this.groupConfigManager.isCommandAllowedInChat(ctx.chat?.id || 0)) {
+          await ctx.reply('❌ ពាក្យបញ្ជានេះមិនអាចប្រើនៅទីនេះបានទេ');
+          return;
+        }
+        const text = ctx.message && 'text' in ctx.message ? ctx.message.text : '';
+        const arg = text.trim().split(/\s+/)[1];
+        if (arg && !/^\d{4}-\d{2}-\d{2}$/.test(arg)) {
+          await ctx.reply('Use: /dailyexcel or /dailyexcel 2026-11-02');
+          return;
+        }
+        const tz = process.env.REPORT_TIMEZONE || 'Asia/Phnom_Penh';
+        const date = arg || getDateNDaysAgo(1, tz);
+        const file = await new DailyExcelReportGenerator().generate(date, tz);
+        if (!file) {
+          await ctx.reply(`No staff entries on ${date}.`);
+          return;
+        }
+        await this.sendDocument(String(ctx.chat!.id), file.buffer, file.filename, file.caption);
+      } catch (error) {
+        Logger.error('Error handling /dailyexcel command', error as Error);
+        await ctx.reply('❌ Failed to build the daily Excel.');
       }
     });
 

@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { JpgReportGenerator } from './jpg-report';
 import { ExcelReportGenerator } from './excel-report';
+import { DailyExcelReportGenerator } from './daily-excel-report';
 import { Logger } from '../utils/logger';
 
 const router = express.Router();
@@ -51,6 +52,30 @@ router.get('/daily/jpg', async (req: Request, res: Response) => {
       error: 'Failed to generate daily report',
       message: (error as Error).message
     });
+  }
+});
+
+// GET /reports/daily/excel?date=2026-12-20 — one sheet per salesperson, entries made that day
+router.get('/daily/excel', async (req: Request, res: Response) => {
+  try {
+    const { date } = req.query;
+    if (!date || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      res.status(400).json({ error: 'Date parameter is required in YYYY-MM-DD format' });
+      return;
+    }
+    const file = await new DailyExcelReportGenerator().generate(date);
+    if (!file) {
+      res.status(404).json({ error: `No staff entries on ${date}` });
+      return;
+    }
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${file.filename}"`
+    });
+    res.send(file.buffer);
+  } catch (error) {
+    Logger.error('Error generating daily Excel report', error as Error);
+    res.status(500).json({ error: 'Failed to generate daily Excel', message: (error as Error).message });
   }
 });
 
