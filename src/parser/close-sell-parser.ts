@@ -317,22 +317,39 @@ function extractOrigin(s2: string): string | null {
   return v || null;
 }
 
+// The problem list's labels (as handed out and as staff misspell them), longest
+// first, with their letter for a line typed without one.
+const OBSTACLE_LABELS: Array<[string, string]> = ([
+  ['ថ្លៃពេក', 'a'], ['ទីតាំងមិនត្រូវ', 'b'], ['គ្មានចំណាប់អារម្មណ៍', 'd'], ['ត្រូវការកម្ចីច្រើន', 'e'],
+  ['ជំពាក់គេច្រើន', 'f'], ['ខូចCBC', 'g'], ['ខូច CBC', 'g'], ['ដីរឺផ្ទះតូចពេក', 'h'], ['ដីឬផ្ទះតូចពេក', 'h'],
+  ['ផ្សេងៗ', 'i'], ['ផ្សេង ៗ', 'i'], ['ផ្សេង', 'i'], ['ផ្សង', 'i'],
+] as Array<[string, string]>).sort((x, y) => y[0].length - x[0].length);
+
 function extractObstacles(s2: string): Array<{ letter: string; text: string }> {
   // §2.loc.4 បញ្ហាភ្ញៀវ block — a-I letters with values. Some staff use an
   // older copy where it is `5.បញ្ហាភ្ញៀវ` after §4, so callers also pass s4.
   const idx = s2.search(/[45]\s*[\/.]\s*បញ្ហាភ្ញៀវ/);
   if (idx < 0) return [];
-  const block = s2.slice(idx);
+  // No-break spaces (Telegram copies) read as spaces; hidden zero-width ones go.
+  const block = s2.slice(idx).replace(/\u00a0/g, ' ').replace(/[\u200b-\u200d\ufeff]/g, '');
   const out: Array<{ letter: string; text: string }> = [];
-  // Look for lines like "a.ថ្លៃពេក=1" or "I.ផ្សេងៗ= text". Letters a-j (and I).
-  const re = /^[ \t]*([a-jA-J])[ \t]*[\.\)]?[ \t]*([^=\n]*?)[ \t]*=[ \t]*([^\n]*)$/gm;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(block)) !== null) {
-    const letter = m[1].toLowerCase();
-    const label = m[2].trim();
-    const value = m[3].trim();
+  for (const line of block.split('\n')) {
+    // "a.ថ្លៃពេក=1" or "I.ផ្សេងៗ= text". Letters a-j (and I).
+    const eq = line.match(/^[ \t]*([a-jA-J])[ \t]*[\.\)]?[ \t]*([^=\n]*?)[ \t]*=[ \t]*(.*)$/);
+    if (eq) {
+      const value = eq[3].trim();
+      if (value && value !== '0') out.push({ letter: eq[1].toLowerCase(), text: eq[2].trim() ? `${eq[2].trim()}=${value}` : value });
+      continue;
+    }
+    // A known label with the words after a space, `:` or `៖` (`I ផ្សេងៗ សុំគិតសិន`),
+    // or with no letter at all (`ផ្សេងៗ = សុំគិតសិន`). Before, these were dropped.
+    const mark = line.match(/^[ \t]*([a-jA-J])(?:[ \t]*[.)])?[ \t]*/);
+    const rest = mark ? line.slice(mark[0].length) : line.trim();
+    const label = OBSTACLE_LABELS.find(([l]) => rest.startsWith(l));
+    if (!label) continue;
+    const value = rest.slice(label[0].length).replace(/^[ \t)]*(?:[=:៖＝][ \t]*)?/, '').trim();
     if (!value || value === '0') continue;
-    out.push({ letter, text: label ? `${label}=${value}` : value });
+    out.push({ letter: mark ? mark[1].toLowerCase() : label[1], text: `${label[0]}=${value}` });
   }
   return out;
 }

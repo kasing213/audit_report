@@ -109,3 +109,53 @@ test('audit: a report whose records cannot be found is reported for a hand check
     ['report_no_leads', 'Tel1', false], ['report_no_leads', 'Tel2', false], ['report_no_leads', 'Tel3', false],
   ]);
 });
+
+// ── close-sell ──
+import { auditCloseSell } from '../../src/reports/bulk-reason-audit';
+import { parseCloseSellReport } from '../../src/parser/close-sell-parser';
+
+const CS = [
+  '💯Close sell', '#របាយការណ៍ថ្ងៃទី 14/12/26', '', '🚩page TestPage (Biry)', 'B/Close sell', '1.Date visited',
+  '   4/លេខទូរស័ព្ទ = 012345678', '2.លទ្ឋផលការបិទលក់ខាងក្រោម', '   2/មិនទាន់កក់=1',
+  '   ទីតាំងដូចខាងក្រោម', '   2/ឈ្មោះអ្នកបិទលក់=Biry', '   4/បញ្ហាភ្ញៀវដូចខាងក្រោម', '      a.ថ្លៃពេក=',
+  `      I ផ្សេងៗ ${'សុំគិតសិន'}`, '4.ស្ថានភាពហិរញ្ញវត្ថុ=', '5.បរិយាយផ្សេងៗ=',
+].join('\n');
+const csLog = { _id: 'log1', timestamp: AT, original_message: CS };
+function csSaved(extra: Partial<LeadEventDocument> = {}): LeadEventDocument {
+  return {
+    _id: 'cs1', date: '2026-12-14', customer: { name: null, phone: '+85512345678' }, page: 'page TestPage (Biry)', follower: 'Biry',
+    status_text: null, reason_code: null, note: 'មិនទាន់កក់=1; អ្នកបិទលក់៖ Biry',
+    source: { telegram_msg_id: 'closesell-tg-1', model: 'closesell-telegram' }, created_at: AT, ...extra,
+  };
+}
+
+test('close-sell audit: the lost ផ្សេងៗ words and reason J are found and fixable', () => {
+  const f = auditCloseSell(csLog, csSaved())!;
+  assert.equal(f.kind, 'cs_missing_reason');
+  assert.equal(f.proposed_reason, 'J');
+  assert.equal(f.proposed_note, parseCloseSellReport(CS)!.packed_note);
+  assert.match(f.proposed_note!, /ផ្សេងៗ=សុំគិតសិន/);
+  assert.ok(f.fixable && f.j_related);
+});
+
+test('close-sell audit: a record already right gives nothing', () => {
+  const p = parseCloseSellReport(CS)!;
+  assert.equal(auditCloseSell(csLog, csSaved({ reason_code: 'J', note: p.packed_note })), null);
+});
+
+test('close-sell audit: another saved reason keeps it, only the words are added', () => {
+  const withB = CS.replace('a.ថ្លៃពេក=', 'b.ទីតាំងមិនត្រូវ=1');
+  const f = auditCloseSell({ ...csLog, original_message: withB }, csSaved({ reason_code: 'B', note: 'មិនទាន់កក់=1; អ្នកបិទលក់៖ Biry; ទីតាំងមិនត្រូវ=1' }))!;
+  assert.deepEqual([f.kind, f.proposed_reason, f.fixable], ['cs_missing_words', 'B', true]);
+});
+
+test('close-sell audit: a note changed since saving is not fixed', () => {
+  const f = auditCloseSell(csLog, csSaved({ note: 'typed by a manager' }))!;
+  assert.equal(f.fixable, false);
+  assert.equal(f.why_not_fixable, 'saved note differs from the message; check by hand');
+});
+
+test('close-sell audit: hand-edited or deleted records are not fixed', () => {
+  assert.equal(auditCloseSell(csLog, csSaved(), new Set(['cs1']))!.fixable, false);
+  assert.equal(auditCloseSell(csLog, csSaved({ deleted: true }))!.fixable, false);
+});

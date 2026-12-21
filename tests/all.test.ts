@@ -13,6 +13,7 @@ import './payment-tracker/payment-ui.test';
 import './payment-tracker/payment-worker-config.test';
 import './payment-tracker/startup-config.test';
 import './close-sell/close-sell-parser.test';
+import './close-sell/close-sell-other-status.test';
 import './bulk/bulk-report-parser.test';
 import './bulk/bulk-template.test';
 import './bulk/bulk-other-status.test';

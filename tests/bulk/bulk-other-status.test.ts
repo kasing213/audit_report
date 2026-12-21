@@ -172,8 +172,8 @@ test('full format: Tel lines indented with no-break spaces still get their reaso
 });
 
 // Seen in a live report (4 Nov 2026): the reason list's Tel2 line repeats
-// Tel1's number, so Tel2's customer was saved with no reason.
-test('full format: a reason block that repeats an earlier number goes to its own slot', () => {
+// Tel1's number. Which customer was meant is a guess, so staff are told.
+test('full format: a reason block that repeats an earlier number is warned about', () => {
   const text = [
     '#របាយការណ៍ថ្ងៃទី4/11/26', '🚩Page Sun Tv (Srey)',
     'Tel1=069608808', 'Tel2=010558669', '',
@@ -182,7 +182,8 @@ test('full format: a reason block that repeats an earlier number goes to its own
     '    Tel2= 069608808', '      I.ចាំរកថ្ងៃទំនេរមកមើល=1',
   ].join('\n');
   const r = parseBulkReport(text);
-  assert.deepEqual(r.drafts.map(d => [d.slot, d.reason_code]), [['Tel1', 'A'], ['Tel2', 'I']]);
+  assert.deepEqual(r.drafts.map(d => [d.slot, d.reason_code]), [['Tel1', 'A'], ['Tel2', null]]);
+  assert.ok(r.warnings.some(w => /\+85569608808 already has reasons \(Tel1\); these were not used/.test(w)), r.warnings.join(' | '));
 });
 
 test('full format: reasons that cannot go to any number are warned about, not dropped silently', () => {
@@ -195,7 +196,7 @@ test('full format: reasons that cannot go to any number are warned about, not dr
   ].join('\n');
   const r = parseBulkReport(text);
   assert.equal(r.drafts[0].reason_code, 'A');
-  assert.ok(r.warnings.some(w => /Tel1 already has reasons/.test(w)), r.warnings.join(' | '));
+  assert.ok(r.warnings.some(w => /already has reasons \(Tel1\)/.test(w)), r.warnings.join(' | '));
 });
 
 test('full format: reasons ticked on an empty slot give no warning', () => {
@@ -211,16 +212,19 @@ test('full format: a number only in the reason list is warned about', () => {
     '#របាយការណ៍ថ្ងៃទី4/11/26', '🚩Page Sun Tv (Srey)', 'T el &', '',
     '👉 g.ភ្ញៀវឆ្លើយតបដូចខាងក្រោម', 'Tel= 069608808', '  a.ថ្លៃពេក=1',
   ].join('\n');
-  assert.ok(parseBulkReport(text).warnings.some(w => /\+85569608808 is not in the Tel list/.test(w)));
+  assert.ok(parseBulkReport(text).warnings.some(w => /\+85569608808 is not in the Tel list; not saved/.test(w)));
 });
 
-test('full format: a number written only in the reason list still makes a lead', () => {
+// The live audit found 29 of 34 such numbers already saved a day or so before:
+// left over from yesterday's report copied forward. Not saved; staff are told.
+test('full format: a number written only in the reason list is warned about, not saved', () => {
   const text = [
     '#របាយការណ៍ថ្ងៃទី4/11/26', '🚩Page Sun Tv (Srey)', 'Tel1=069608808', 'Tel2=', '',
     '👉 g.ភ្ញៀវឆ្លើយតបដូចខាងក្រោម',
     'Tel1= 069608808', '  a.ថ្លៃពេក=1',
     'Tel2= 010558669', '  I.ចាំរកថ្ងៃទំនេរមកមើល=1',
   ].join('\n');
-  assert.deepEqual(parseBulkReport(text).drafts.map(d => [d.slot, d.customer_phone, d.reason_code]),
-    [['Tel1', '+85569608808', 'A'], ['Tel2', '+85510558669', 'I']]);
+  const r = parseBulkReport(text);
+  assert.deepEqual(r.drafts.map(d => [d.slot, d.customer_phone, d.reason_code]), [['Tel1', '+85569608808', 'A']]);
+  assert.ok(r.warnings.some(w => /Tel2 \(reasons\): \+85510558669 is not in the Tel list; not saved/.test(w)), r.warnings.join(' | '));
 });

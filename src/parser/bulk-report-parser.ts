@@ -481,26 +481,21 @@ function applyReasonList(merged: Map<number, SlotPartial>, region: string, warni
     const byPhone = phone
       ? Array.from(merged.values()).find(s => (s.customerPhone ?? '').split('/').includes(phone as string))
       : undefined;
-    const bySlot = merged.get(block.num);
-    let target = byPhone ?? bySlot;
-    // An earlier line's number typed again (`Tel2= <Tel1's number>`): that
-    // number already has its reasons, so the slot number is what was meant.
-    if (byPhone && byPhone !== bySlot && byPhone.reasons.length && bySlot?.customerPhone && !bySlot.reasons.length) {
-      target = bySlot;
-    }
-    if (!target) {
-      // Reasons ticked on an empty slot (`Tel=0`) have no customer: nothing is lost.
-      if (phone) warnings.push(`Tel${block.num} (reasons): ${phone} is not in the Tel list; its reasons were not saved`);
+    const target = byPhone ?? merged.get(block.num);
+    // A number written only here (the first list's slot empty) is often left
+    // over from an older report copied forward, so it is not saved; staff see
+    // it in the preview. Reasons ticked on an empty slot (`Tel=0`) say nothing.
+    if (!target?.customerPhone) {
+      if (phone) warnings.push(`Tel${block.num} (reasons): ${phone} is not in the Tel list; not saved`);
       continue;
     }
-    // The number written only in the reason list (first list's `Tel2=` left
-    // empty) is still this slot's customer: without it the lead was not saved.
-    if (!target.customerPhone && phone) target.customerPhone = phone;
+    // The same number twice (often `Tel2= <Tel1's number>` copied): the first
+    // block's reasons stand; the preview says which ones were not used.
     if (target.reasons.length) {
-      warnings.push(`Tel${block.num} (reasons): Tel${target.num} already has reasons; these were not used`);
-    } else {
-      target.reasons = reasons;
+      warnings.push(`Tel${block.num} (reasons): ${phone ?? 'this number'} already has reasons (Tel${target.num}); these were not used`);
+      continue;
     }
+    target.reasons = reasons;
     target.sourceFragments.push(block.body.trim());
   }
 }

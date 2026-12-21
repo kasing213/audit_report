@@ -13,7 +13,7 @@ import * as ExcelJS from 'exceljs';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { DailySummaryDocument, LeadEventDocument } from '../database/models';
-import { auditReport, linkEvents, AuditFinding, FindingKind } from '../reports/bulk-reason-audit';
+import { auditReport, auditCloseSell, linkEvents, AuditFinding, FindingKind } from '../reports/bulk-reason-audit';
 import { cleanFollower } from '../reports/follower-daily';
 
 const KIND_LABEL: Record<FindingKind, string> = {
@@ -22,6 +22,8 @@ const KIND_LABEL: Record<FindingKind, string> = {
   missing_words: 'J saved without its words',
   missed_lead: 'Number in the report, no record saved',
   report_no_leads: 'Report with numbers, no records found',
+  cs_missing_reason: 'Close-sell saved with no reason',
+  cs_missing_words: 'Close-sell problem words not saved',
 };
 
 async function main(): Promise<void> {
@@ -67,6 +69,21 @@ async function main(): Promise<void> {
       findings.push(...r.findings);
     }
     const uncheckable = events.filter(e => !e.deleted && !linkedIds.has(String(e._id))).length;
+
+    // Close-sell: each saved record against its message in audit_logs.
+    const csLogs = await db.collection('audit_logs')
+      .find({ action: 'closesell-telegram', 'parsed_result.event_id': { $exists: true } }).toArray();
+    const csEvents = new Map((await db.collection<LeadEventDocument>('leads_events')
+      .find({ 'source.model': { $regex: '^closesell-telegram' } }).toArray()).map(e => [String(e._id), { ...e, _id: String(e._id) } as LeadEventDocument]));
+    let csChecked = 0;
+    for (const l of csLogs) {
+      const ev = csEvents.get(String(l.parsed_result.event_id)) ?? null;
+      if (!ev) continue;
+      csChecked++;
+      const f = auditCloseSell(l as any, ev, handEdited);
+      if (f) findings.push(f);
+    }
+    console.log(`Close-sell records checked against their message: ${csChecked} (of ${csEvents.size})`);
 
     // ── console summary ──
     const count = (f: (x: AuditFinding) => boolean) => findings.filter(f).length;

@@ -14,7 +14,7 @@ import * as ExcelJS from 'exceljs';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { DailySummaryDocument, LeadEventDocument } from '../database/models';
-import { auditReport, linkEvents, AuditFinding } from '../reports/bulk-reason-audit';
+import { auditReport, auditCloseSell, linkEvents, AuditFinding } from '../reports/bulk-reason-audit';
 import { planFixes, RESTORED_BY } from '../reports/bulk-reason-fix';
 
 function arg(name: string): string | null {
@@ -48,6 +48,14 @@ async function main(): Promise<void> {
 
     const findings: AuditFinding[] = [];
     for (const s of summaries) findings.push(...auditReport(s, linkEvents(s, bulk), handEdited).findings);
+    const csLogs = await db.collection('audit_logs')
+      .find({ action: 'closesell-telegram', 'parsed_result.event_id': { $exists: true } }).toArray();
+    const csEvents = new Map((await events.find({ 'source.model': { $regex: '^closesell-telegram' } }).toArray())
+      .map(e => [String(e._id), { ...e, _id: String(e._id) } as LeadEventDocument]));
+    for (const l of csLogs) {
+      const f = auditCloseSell(l as any, csEvents.get(String(l.parsed_result.event_id)) ?? null, handEdited);
+      if (f) findings.push(f);
+    }
     const plan = planFixes(findings, new Map(summaries.map(s => [String(s._id), s])), skip);
 
     console.log(`${apply ? 'APPLY' : 'DRY RUN'}: ${plan.updates.length} record(s) to correct, ${plan.inserts.length} missed record(s) to restore, ${plan.skipped.length} left alone`);

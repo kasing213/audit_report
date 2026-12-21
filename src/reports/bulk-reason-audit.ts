@@ -1,5 +1,6 @@
 import type { DailySummaryDocument, LeadEventDocument } from '../database/models';
 import { parseBulkReport, LeadEventDraft } from '../parser/bulk-report-parser';
+import { parseCloseSellReport } from '../parser/close-sell-parser';
 import { phoneKeys } from './dupe-flags';
 
 /**
@@ -14,7 +15,9 @@ export type FindingKind =
   | 'missing_reason'    // saved with no reason; the report marks one
   | 'wrong_reason'      // saved with a different reason than the report marks
   | 'missing_words'     // right reason, but the ផ្សេងៗ words were not saved
-  | 'report_no_leads';  // the report has Tel numbers but no record of it was found
+  | 'report_no_leads'   // the report has Tel numbers but no record of it was found
+  | 'cs_missing_reason' // close-sell saved with no reason; its problem list marks one
+  | 'cs_missing_words'; // close-sell problem words (e.g. I ផ្សេងៗ សុំគិតសិន) not in the saved note
 
 export interface AuditFinding {
   kind: FindingKind;
@@ -146,4 +149,53 @@ export function auditReport(
     findings.push({ ...row, kind, j_related: jRelated, fixable: why === null, why_not_fixable: why });
   }
   return { findings, drafts: drafts.length, unread };
+}
+
+/**
+ * One saved close-sell record against its message (from audit_logs). Fixable
+ * only while the record holds what the bot first saved: not deleted, not
+ * edited by hand, its reason empty or already the same, and every part of its
+ * note still in the re-read note (so only the lost words are added).
+ */
+export function auditCloseSell(
+  log: { _id?: unknown; timestamp: Date; original_message: string },
+  event: LeadEventDocument | null,
+  handEdited: Set<string> = new Set()
+): AuditFinding | null {
+  if (!event) return null;
+  const p = parseCloseSellReport(log.original_message || '');
+  if (!p) return null;
+  const savedParts = (event.note || '').split('; ').filter(Boolean);
+  const newParts = new Set(p.packed_note.split('; ').filter(Boolean));
+  const gainsWords = p.packed_note !== (event.note || '') && p.obstacles.some(o => !(event.note || '').includes(o.text));
+  const gainsReason = !event.reason_code && !!p.primary_reason_code;
+  if (!gainsWords && !gainsReason) return null;
+
+  let why: string | null = null;
+  if (event.deleted) why = 'record was deleted';
+  else if (handEdited.has(idOf(event))) why = 'reason or note was edited by hand later';
+  else if (event.reason_code && event.reason_code !== p.primary_reason_code) why = 'saved reason differs from the message; check by hand';
+  else if (!savedParts.every(x => newParts.has(x))) why = 'saved note differs from the message; check by hand';
+  return {
+    kind: gainsReason ? 'cs_missing_reason' : 'cs_missing_words',
+    j_related: p.primary_reason_code === 'J' || p.obstacles.some(o => o.letter === 'i' || o.letter === 'j'),
+    fixable: why === null,
+    why_not_fixable: why,
+    summary_id: String(log._id ?? ''),
+    source: event.source?.model || '',
+    report_date: event.date,
+    entered_at: new Date(event.created_at),
+    follower: event.follower,
+    page: event.page,
+    slot: 'close-sell',
+    phone: event.customer?.phone ?? null,
+    event_id: idOf(event),
+    saved_reason: event.reason_code ?? null,
+    saved_note: event.note ?? null,
+    proposed_reason: event.reason_code ?? p.primary_reason_code,
+    proposed_note: p.packed_note || null,
+    customer_name: event.customer?.name ?? null,
+    promise_date: null,
+    draft_page: null,
+  };
 }
