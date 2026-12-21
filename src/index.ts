@@ -46,6 +46,9 @@ async function main(): Promise<void> {
       auditDailyScheduler.setSendReportCallback(async (chatId: string, buffer: Buffer, filename: string, caption?: string) => {
         await telegramBot.sendPhoto(chatId, buffer, filename, caption);
       });
+      auditDailyScheduler.setSendDocumentCallback(async (chatId: string, buffer: Buffer, filename: string, caption?: string) => {
+        await telegramBot.sendDocument(chatId, buffer, filename, caption);
+      });
       auditDailyScheduler.startScheduler();
       Logger.info(`- Audit Daily Reports: Enabled (Audit Chat ID: ${auditChatId})`);
 

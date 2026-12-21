@@ -307,25 +307,78 @@ function readPhone(value: string): string | null {
 interface MarkedReason {
   code: ReasonCode;
   value: string;
+  // Words after a label this reader doesn't know, with no `=`: kept out of
+  // the reasons and listed in the preview instead of being dropped.
+  unplaced?: boolean;
+}
+
+// The a-j labels as the bulk template and staff write them (hidden characters
+// removed), longest first so `ខ្ញុំមិនមែនអ្នកសំរេច` wins over its tail.
+const REASON_LABELS: Array<[string, ReasonCode]> = ([
+  ['ថ្លៃពេក', 'A'], ['ទីតាំងមិនត្រូវ', 'B'],
+  ['ខ្ញុំមិនមែនអ្នកសំរេច', 'C'], ['មិនមែនអ្នកសំរេច', 'C'], ['មិនមែនអ្នកសម្រេច', 'C'],
+  ['គ្មានចំណាប់អារម្មណ៍', 'D'], ['ត្រូវការកម្ចីច្រើន', 'E'], ['ជំពាក់គេច្រើន', 'F'],
+  ['ខូចCBC', 'G'], ['ខូច CBC', 'G'], ['ដីរឺផ្ទះតូចពេក', 'H'], ['ដីឬផ្ទះតូចពេក', 'H'],
+  ['ចាំរកថ្ងៃទំនេរមកមើល', 'I'], ['ផ្សេងៗ', 'J'], ['ផ្សេង ៗ', 'J'],
+] as Array<[string, ReasonCode]>).sort((a, b) => b[0].length - a[0].length);
+
+const HIDDEN_CHARS = /[\u200b-\u200d\ufeff]/g;
+
+// The letter in front of a reason: `a.`, `a)`, `a:`, `a/`, `a-`, the `J️⃣`
+// key emoji of the reason list, `c ` (a space), or a letter right before `=`.
+const LETTER_MARK = /^[ \t]*([a-jA-J])(?:[ \t]*(?:[.):\/-]|\ufe0f?\u20e3)[ \t]*|[ \t]+|(?=[ \t]*[=＝]))/;
+
+/**
+ * One reason line, or null when the line is not a reason. A known label
+ * decides the code (`ផ្សេងៗ = មើលហើយគិតសិន` is J, also as `I.ផ្សេងៗ=`, the
+ * close-sell list's letter); otherwise the letter does. After a known label
+ * the value may follow `=`, `:`, `៖`, `＝` or just a space, so words are
+ * kept, not only numbers.
+ */
+function readReasonLine(raw: string): MarkedReason | null {
+  const line = raw.replace(HIDDEN_CHARS, '');
+  const mark = LETTER_MARK.exec(line);
+  const rest = mark ? line.slice(mark[0].length) : line.replace(/^[ \t]*(?:(?:👉|[•*-])[ \t]*)?/u, '');
+  const label = REASON_LABELS.find(([l]) => rest.startsWith(l));
+  const code = label?.[1] ?? (mark ? REASON_LETTER_TO_CODE[mark[1].toLowerCase()] : undefined);
+  if (!code) return null;
+  if (label) {
+    const value = rest.slice(label[0].length).replace(/^[ \t)]*(?:[=:＝៖][ \t]*)?/, '');
+    return { code, value: value.trim() };
+  }
+  // A label this list doesn't know: the value is after `=`, or a number after a space.
+  const m = rest.match(/^[^=＝\n]*?[ \t]*(?:[=＝][ \t]*(.*?)|[ \t]+(\d+))?[ \t]*$/);
+  const value = (m ? (m[1] ?? m[2] ?? '') : '').trim();
+  const unplaced = !value && !/[=＝]/.test(rest) && /\S[ \t]+\S/.test(rest.trim());
+  return { code, value, unplaced };
+}
+
+/** Every a-j line with a value other than empty or 0, in order. */
+function readReasons(body: string): MarkedReason[] {
+  const out: MarkedReason[] = [];
+  for (const line of body.split('\n')) {
+    const r = readReasonLine(line);
+    if (r && !r.unplaced && r.value && r.value !== '0') out.push(r);
+  }
+  return out;
 }
 
 /**
- * Every a-j line with a value other than empty or 0, in order. Accepts
- * `a.ថ្លៃពេក=1`, `c ខ្ញុំ...=1` and `I.ចាំរក... 1` (a space instead of `=`).
- * Whitespace is [ \t] only, so an empty `a.ថ្លៃពេក=` line can't take the next
- * line as its value (which would flip `b.…=1` into reason A).
+ * Words in a Tel block that no reader takes: not a reason, Name or Pv, and not
+ * a numbered or Connected-by line or a `label=` with an empty or number value
+ * (the counter reader owns those). They were dropped without a word before,
+ * so the preview now lists them (e.g. `មើលហើយគិតសិន` typed under an empty
+ * `j.ផ្សេងៗ=`, or `j.ផ្សេង មើលហើយគិតសិន` with a misspelt label).
  */
-function readReasons(body: string): MarkedReason[] {
-  const out: MarkedReason[] = [];
-  const re = /^[ \t]*([a-jA-J])(?:[ \t]*[.)][ \t]*|[ \t]+|(?=[ \t]*=))([^=\n]*?)[ \t]*(?:=[ \t]*([^\n]*?)|[ \t]+(\d+))?[ \t]*$/gm;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body)) !== null) {
-    const value = (m[3] ?? m[4] ?? '').trim();
-    if (!value || value === '0') continue;
-    const code = REASON_LETTER_TO_CODE[m[1].toLowerCase()];
-    if (code) out.push({ code, value });
-  }
-  return out;
+function unreadSlotLines(body: string): string[] {
+  return body.split('\n').slice(1)
+    .map(l => l.replace(HIDDEN_CHARS, '').trim())
+    .filter(l => /[A-Za-z\u1780-\u17FF]/.test(l))
+    .filter(l => !/[=＝][ \t]*\d*[ \t]*$/.test(l) && !/^\d+\s*[./)]/.test(l) && !/Connected by/i.test(l))
+    .filter(l => {
+      const r = readReasonLine(l);
+      return (!r || r.unplaced) && !/^(?:👉\s*)?(?:Nam(?:e)?\b|Pv\b|T[ \t]*e?[ \t]*l?[ \t]*\d)/iu.test(l);
+    });
 }
 
 interface SlotPartial {
@@ -336,6 +389,7 @@ interface SlotPartial {
   reasons: MarkedReason[];
   sourceFragments: string[];
   warnings: string[];
+  unread: string[];
 }
 
 function parseTelBlockPartial(block: TelBlock, withReasons: boolean): SlotPartial {
@@ -381,7 +435,8 @@ function parseTelBlockPartial(block: TelBlock, withReasons: boolean): SlotPartia
     province,
     reasons: withReasons ? readReasons(scanBody) : [],
     sourceFragments: [body.trim()],
-    warnings
+    warnings,
+    unread: withReasons ? unreadSlotLines(scanBody) : []
   };
 }
 
@@ -390,7 +445,7 @@ function mergeSlotPartials(partials: SlotPartial[]): Map<number, SlotPartial> {
   for (const p of partials) {
     const existing = merged.get(p.num);
     if (!existing) {
-      merged.set(p.num, { ...p, sourceFragments: [...p.sourceFragments], warnings: [...p.warnings] });
+      merged.set(p.num, { ...p, sourceFragments: [...p.sourceFragments], warnings: [...p.warnings], unread: [...p.unread] });
       continue;
     }
     if (!existing.customerPhone && p.customerPhone) existing.customerPhone = p.customerPhone;
@@ -399,6 +454,7 @@ function mergeSlotPartials(partials: SlotPartial[]): Map<number, SlotPartial> {
     if (!existing.reasons.length && p.reasons.length) existing.reasons = p.reasons;
     existing.sourceFragments.push(...p.sourceFragments);
     existing.warnings.push(...p.warnings);
+    existing.unread.push(...p.unread);
   }
   return merged;
 }
@@ -415,8 +471,9 @@ function findReasonList(text: string, end: number): { start: number; end: number
 }
 
 /** Attach each reason block to its slot: by phone when it has one, else by slot number. */
-function applyReasonList(merged: Map<number, SlotPartial>, region: string): void {
+function applyReasonList(merged: Map<number, SlotPartial>, region: string, warnings: string[]): void {
   for (const block of extractTelBlocks(region)) {
+    for (const l of unreadSlotLines(block.body)) warnings.push(`Tel${block.num} (reasons): line not read: ${l}`);
     const reasons = readReasons(block.body);
     if (!reasons.length) continue;
     let phone: string | null = null;
@@ -425,8 +482,20 @@ function applyReasonList(merged: Map<number, SlotPartial>, region: string): void
       ? Array.from(merged.values()).find(s => (s.customerPhone ?? '').split('/').includes(phone as string))
       : undefined;
     const target = byPhone ?? merged.get(block.num);
-    if (!target) continue;
-    if (!target.reasons.length) target.reasons = reasons;
+    // A number written only here (the first list's slot empty) is often left
+    // over from an older report copied forward, so it is not saved; staff see
+    // it in the preview. Reasons ticked on an empty slot (`Tel=0`) say nothing.
+    if (!target?.customerPhone) {
+      if (phone) warnings.push(`Tel${block.num} (reasons): ${phone} is not in the Tel list; not saved`);
+      continue;
+    }
+    // The same number twice (often `Tel2= <Tel1's number>` copied): the first
+    // block's reasons stand; the preview says which ones were not used.
+    if (target.reasons.length) {
+      warnings.push(`Tel${block.num} (reasons): ${phone ?? 'this number'} already has reasons (Tel${target.num}); these were not used`);
+      continue;
+    }
+    target.reasons = reasons;
     target.sourceFragments.push(block.body.trim());
   }
 }
@@ -577,7 +646,8 @@ export function unflattenReport(text: string): string {
 export function parseBulkReport(text: string): BulkReportParseResult {
   const warnings: string[] = [];
   const original = text.replace(/\r\n/g, '\n');
-  const normalized = unflattenReport(original);
+  // No-break spaces read as spaces; raw_text keeps the report as sent.
+  const normalized = unflattenReport(original.replace(/\u00a0/g, ' '));
   const lines = normalized.split('\n');
 
   let dateLineIndex = -1;
@@ -599,7 +669,10 @@ export function parseBulkReport(text: string): BulkReportParseResult {
   const slotRegion = normalized.slice(0, reasonList ? reasonList.start : bounds.datingStart);
   const partials = extractTelBlocks(slotRegion).map(b => parseTelBlockPartial(b, !reasonList));
   const merged = mergeSlotPartials(partials);
-  if (reasonList) applyReasonList(merged, normalized.slice(reasonList.end, bounds.datingStart));
+  if (reasonList) applyReasonList(merged, normalized.slice(reasonList.end, bounds.datingStart), warnings);
+  for (const p of merged.values()) {
+    for (const l of p.unread) warnings.push(`Tel${p.num}: line not read: ${l}`);
+  }
   const drafts: LeadEventDraft[] = [];
   let emptySlots = 0;
   const totalTelSlotsExpected = 10;
