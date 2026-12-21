@@ -105,7 +105,7 @@ test('audit link: without a hash, the latest confirm in the 5 minutes before the
 
 test('audit: a report whose records cannot be found is reported for a hand check', () => {
   const { findings } = auditReport(summary(), []);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].kind, 'report_no_leads');
-  assert.equal(findings[0].fixable, false);
+  assert.deepEqual(findings.map(f => [f.kind, f.slot, f.fixable]), [
+    ['report_no_leads', 'Tel1', false], ['report_no_leads', 'Tel2', false], ['report_no_leads', 'Tel3', false],
+  ]);
 });

@@ -34,6 +34,10 @@ export interface AuditFinding {
   saved_note: string | null;
   proposed_reason: string | null;
   proposed_note: string | null;
+  // From the report, for restoring a record that was never saved.
+  customer_name: string | null;
+  promise_date: string | null;
+  draft_page: string | null;
 }
 
 const LINK_WINDOW_MS = 5 * 60 * 1000;
@@ -99,13 +103,19 @@ export function auditReport(
   };
   const findings: AuditFinding[] = [];
 
+  const fromDraft = (d: LeadEventDraft) => ({
+    slot: d.slot, phone: d.customer_phone, proposed_reason: d.reason_code, proposed_note: d.note,
+    customer_name: d.customer_name, promise_date: d.promise_date, draft_page: d.page,
+  });
+
   if (drafts.length && !linked.length) {
-    findings.push({
-      ...base, kind: 'report_no_leads', j_related: drafts.some(d => d.reason_code === 'J'),
-      fixable: false, why_not_fixable: 'no saved record found for this report; check by hand',
-      slot: drafts.map(d => d.slot).join(','), phone: drafts.map(d => d.customer_phone).join(', '),
-      event_id: null, saved_reason: null, saved_note: null, proposed_reason: null, proposed_note: null,
-    });
+    for (const d of drafts) {
+      findings.push({
+        ...base, ...fromDraft(d), kind: 'report_no_leads', j_related: d.reason_code === 'J',
+        fixable: false, why_not_fixable: 'needs a new record; not changed automatically',
+        event_id: null, saved_reason: null, saved_note: null,
+      });
+    }
     return { findings, drafts: drafts.length, unread };
   }
 
@@ -115,10 +125,9 @@ export function auditReport(
     const event = bySlot ?? linked.find(e => !used.has(e) && samePhone(e.customer?.phone, d.customer_phone));
     if (event) used.add(event);
     const row = {
-      ...base, slot: d.slot, phone: d.customer_phone,
+      ...base, ...fromDraft(d),
       event_id: event ? idOf(event) : null,
       saved_reason: event?.reason_code ?? null, saved_note: event?.note ?? null,
-      proposed_reason: d.reason_code, proposed_note: d.note,
     };
     const jRelated = d.reason_code === 'J' || event?.reason_code === 'J';
 

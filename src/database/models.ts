@@ -2,6 +2,8 @@ import type { EnteredBy } from '../staff/staff-resolver';
 
 export interface LeadEventDocument {
   report_hash?: string;       // reportHash() of the paste it came from
+  restored_by?: string;       // set when a bulk audit restored a record the parser had missed
+  restored_at?: Date;
   _id?: string;
   // Outreach workspace this record belongs to ('company' | 'personal'). Absent
   // on all pre-multi-org data and every sales-group ingestion record, which are
