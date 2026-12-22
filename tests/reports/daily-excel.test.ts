@@ -164,3 +164,59 @@ test('daily scheduler: ENABLE_DAILY_EXCEL=false turns the Excel off', async () =
   }
   assert.deepEqual(sent, ['pictures']);
 });
+
+// ── close-sell rows: the packed note split into columns (Bud, 22 Dec) ──
+import { splitCloseSellNote } from '../../src/reports/daily-excel-report';
+
+// The saved note of Biry's 21 Dec close-sell record, as stored.
+const CS_NOTE = [
+  'អ្នកបិទលក់៖ គ្រូប៊ឺរី', 'ចង់បានដីឡូត៍លេខ=ដីឡូតិ JL326', 'ទាក់ទងដំបូង=1-3day (01)', 'ភ្ញៀវមកពីកំពងស្ពឺ',
+  'ផ្សេងៗ=សុំពិភាក្សានិងកូនសិន', 'លទ្ឋភាព=មធ្យម', 'អ្នករកសុី=1', 'អត្តចរិត=មធ្យម',
+  'អ្នកដឹកនាំ៖ គ្រូប៊ឺរី, ស្រី ភក្រ័, អ្នកគ្រូ ហួត យ៉ាង',
+].join('; ');
+
+test('close-sell note split: each part goes to its own field, J words alone', () => {
+  assert.deepEqual(splitCloseSellNote(CS_NOTE, null), {
+    other_words: 'សុំពិភាក្សានិងកូនសិន',
+    lot: 'ដីឡូតិ JL326', house: '', other_wanted: '',
+    first_contact: '1-3day (01)', customer_from: 'កំពងស្ពឺ',
+    problems: '', finance: 'លទ្ឋភាព=មធ្យម; អ្នករកសុី=1; អត្តចរិត=មធ្យម',
+    tour_leaders: 'គ្រូប៊ឺរី, ស្រី ភក្រ័, អ្នកគ្រូ ហួត យ៉ាង', other_notes: '',
+  });
+});
+
+test('close-sell note split: booked counts and closer are left to their columns; other problems, result note and unknown text are kept', () => {
+  const note = ['កក់=1', 'មិនទាន់កក់=2', 'អ្នកបិទលក់៖ Dara', 'ចង់បានផ្ទះលេខ=B12', 'ចង់បានផ្សេងៗ=តូប',
+    'មកមើលហើយ', 'ទីតាំងមិនត្រូវ=1', 'ផ្សង=សុំគិតសិន', 'ចំណូល/ខែ=500$', 'បរិយាយ ខ្លះៗ'].join('; ');
+  const s = splitCloseSellNote(note, 'មកមើលហើយ');
+  assert.equal(s.other_words, 'សុំគិតសិន');
+  assert.equal(s.house, 'B12');
+  assert.equal(s.other_wanted, 'ចង់បានផ្សេងៗ=តូប');
+  assert.equal(s.problems, 'ទីតាំងមិនត្រូវ=1');
+  assert.equal(s.finance, 'ចំណូល/ខែ=500$');
+  assert.equal(s.other_notes, 'មកមើលហើយ; បរិយាយ ខ្លះៗ');
+  assert.ok(!Object.values(s).some(v => /កក់=|អ្នកបិទលក់/.test(v)));
+});
+
+test('daily Excel: a close-sell row shows only the ផ្សេងៗ words in Note, the rest in its own columns', async () => {
+  const e = ev('Biry', {
+    reason_code: 'J', note: CS_NOTE, closer: 'គ្រូប៊ឺរី', booked: 0, not_booked: 0,
+    source: { telegram_msg_id: 'cs-21', model: 'closesell-telegram' },
+  });
+  const rows = rowsOf((await readBack(buildDailyExcelWorkbook([e], '2026-12-21').workbook)).worksheets[0]);
+  assert.equal(rows[0]['Note'], 'សុំពិភាក្សានិងកូនសិន');
+  assert.equal(rows[0]['Reason'], 'J - ផ្សេងៗ');
+  assert.equal(rows[0]['Closer'], 'គ្រូប៊ឺរី');
+  assert.equal(rows[0]['Lot wanted'], 'ដីឡូតិ JL326');
+  assert.equal(rows[0]['First contact'], '1-3day (01)');
+  assert.equal(rows[0]['Customer from'], 'កំពងស្ពឺ');
+  assert.equal(rows[0]['Finance'], 'លទ្ឋភាព=មធ្យម; អ្នករកសុី=1; អត្តចរិត=មធ្យម');
+  assert.equal(rows[0]['Tour leaders'], 'គ្រូប៊ឺរី, ស្រី ភក្រ័, អ្នកគ្រូ ហួត យ៉ាង');
+});
+
+test('daily Excel: follow-up rows keep their whole note and leave the close-sell columns empty', async () => {
+  const e = ev('Biry', { reason_code: 'J', note: 'Province: Kandal; មើលហើយគិតសិន' });
+  const rows = rowsOf((await readBack(buildDailyExcelWorkbook([e], '2026-12-21').workbook)).worksheets[0]);
+  assert.equal(rows[0]['Note'], 'Province: Kandal; មើលហើយគិតសិន');
+  assert.ok(!rows[0]['Lot wanted'] && !rows[0]['Finance'] && !rows[0]['Other notes']);
+});

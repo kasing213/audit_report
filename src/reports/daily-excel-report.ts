@@ -5,6 +5,7 @@ import { closeSellInfo, groupByFollower, isCloseSell } from './follower-daily';
 import { dupeEventId, dupeFlag, dupeOrdinals, phoneKeyRegexes, phoneKeys } from './dupe-flags';
 import { uniqueSheetBase } from './excel-report';
 import { formatReasonDisplay } from '../constants/reason-codes';
+import { FINANCIAL_LABELS, OBSTACLE_LABELS } from '../parser/close-sell-parser';
 import { Logger } from '../utils/logger';
 
 /**
@@ -28,7 +29,63 @@ const COLUMNS: Array<{ header: string; width: number }> = [
   { header: 'Closer', width: 16 },
   { header: 'Booked', width: 8 },
   { header: 'Not booked', width: 10 },
+  // Close-sell only: the saved note's parts, one kind per column.
+  { header: 'Lot wanted', width: 18 },
+  { header: 'House wanted', width: 14 },
+  { header: 'Other wanted', width: 18 },
+  { header: 'First contact', width: 14 },
+  { header: 'Customer from', width: 16 },
+  { header: 'Problems', width: 20 },
+  { header: 'Finance', width: 34 },
+  { header: 'Tour leaders', width: 30 },
+  { header: 'Other notes', width: 30 },
 ];
+
+export interface CloseSellNoteParts {
+  other_words: string;   // the ផ្សេងៗ (J) words: what the Note column shows for close-sell
+  lot: string;
+  house: string;
+  other_wanted: string;
+  first_contact: string;
+  customer_from: string;
+  problems: string;      // the other problem-list lines (ថ្លៃពេក=1 …)
+  finance: string;
+  tour_leaders: string;
+  other_notes: string;   // the result note and anything without a known label
+}
+
+const OTHER_LABELS = new Set(OBSTACLE_LABELS.filter(([, letter]) => letter === 'i').map(([l]) => l));
+const PROBLEM_LABELS = new Set(OBSTACLE_LABELS.filter(([, letter]) => letter !== 'i').map(([l]) => l));
+const FINANCE_LABELS = new Set<string>(Object.values(FINANCIAL_LABELS));
+
+/**
+ * A close-sell record's saved note (close-sell-parser packNote: parts joined
+ * by "; ") split back into its parts, for the daily Excel only. Booked counts
+ * and the closer are left out: they have their own columns.
+ */
+export function splitCloseSellNote(note: string | null | undefined, statusText?: string | null): CloseSellNoteParts {
+  const out: Record<keyof CloseSellNoteParts, string[]> = {
+    other_words: [], lot: [], house: [], other_wanted: [], first_contact: [], customer_from: [],
+    problems: [], finance: [], tour_leaders: [], other_notes: [],
+  };
+  for (const part of (note || '').split('; ').map(p => p.trim()).filter(Boolean)) {
+    const eq = part.indexOf('=');
+    const label = eq > 0 ? part.slice(0, eq).trim() : '';
+    const value = eq > 0 ? part.slice(eq + 1).trim() : '';
+    if (/^(?:មិនទាន់)?កក់=/.test(part) || part.startsWith('អ្នកបិទលក់៖')) continue;
+    if (part.startsWith('អ្នកដឹកនាំ៖')) out.tour_leaders.push(part.slice('អ្នកដឹកនាំ៖'.length).trim());
+    else if (label === 'ចង់បានដីឡូត៍លេខ') out.lot.push(value);
+    else if (label === 'ចង់បានផ្ទះលេខ') out.house.push(value);
+    else if (label.startsWith('ចង់បាន')) out.other_wanted.push(part);
+    else if (label === 'ទាក់ទងដំបូង') out.first_contact.push(value);
+    else if (part.startsWith('ភ្ញៀវមកពី') && part !== statusText) out.customer_from.push(part.slice('ភ្ញៀវមកពី'.length).trim());
+    else if (OTHER_LABELS.has(label)) out.other_words.push(value);
+    else if (PROBLEM_LABELS.has(label)) out.problems.push(part);
+    else if (FINANCE_LABELS.has(label)) out.finance.push(part);
+    else out.other_notes.push(part);
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.join('; ')])) as unknown as CloseSellNoteParts;
+}
 
 const FLAG_FILL: Record<'yellow' | 'red', string> = { yellow: 'FFFFF3B0', red: 'FFFFC7CE' };
 
@@ -73,7 +130,7 @@ export function buildDailyExcelWorkbook(
     entries += rows.length;
 
     const sheet = workbook.addWorksheet(uniqueSheetBase(g.follower, used));
-    const last = String.fromCharCode(64 + COLUMNS.length);
+    const last = sheet.getColumn(COLUMNS.length).letter;
     sheet.mergeCells(`A1:${last}1`);
     sheet.getCell('A1').value = `Sales entries - ${g.follower} - ${date}`;
     sheet.getCell('A1').font = { size: 14, bold: true };
@@ -94,6 +151,7 @@ export function buildDailyExcelWorkbook(
 
     rows.forEach((e, i) => {
       const close = isCloseSell(e) ? closeSellInfo(e) : null;
+      const parts = close ? splitCloseSellNote(e.note, e.status_text) : null;
       const times = ordinals.get(dupeEventId(e));
       const row = sheet.getRow(5 + i);
       row.values = [
@@ -105,12 +163,15 @@ export function buildDailyExcelWorkbook(
         e.customer?.phone || '',
         e.page || '',
         e.reason_code || e.status_text ? formatReasonDisplay(e.reason_code ?? null, e.status_text) : '',
-        e.note || '',
+        parts ? parts.other_words : e.note || '',
         e.promise_date || '',
         times ?? '',
         close?.closer || '',
         close ? close.booked : '',
         close ? close.not_booked : '',
+        parts?.lot ?? '', parts?.house ?? '', parts?.other_wanted ?? '', parts?.first_contact ?? '',
+        parts?.customer_from ?? '', parts?.problems ?? '', parts?.finance ?? '', parts?.tour_leaders ?? '',
+        parts?.other_notes ?? '',
       ];
       row.getCell(9).alignment = { wrapText: true, vertical: 'top' };
       const flag = dupeFlag(times);
