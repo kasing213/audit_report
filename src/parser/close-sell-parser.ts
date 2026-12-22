@@ -48,18 +48,25 @@ export interface CloseSellParseResult {
 export const CAPABILITY_KH: Record<'good' | 'medium' | 'weak', string> = { good: 'ល្អ', medium: 'មធ្យម', weak: 'ខ្សោយ' };
 export const CHARACTER_KH: Record<'good' | 'medium' | 'weak', string> = { good: 'ល្អ', medium: 'មធ្យម', weak: 'អន់' };
 
+// §4 labels as written into the saved note (and read back by the daily Excel).
+export const FINANCIAL_LABELS = {
+  cash_in_hand: 'លុយក្នុងដៃ', capability: 'លទ្ឋភាព', monthly_income: 'ចំណូល/ខែ', business_owners: 'អ្នករកសុី',
+  workers: 'អ្នកធ្វើការ', family_members: 'សមាជិកគ្រួសារ', earners: 'អ្នករកចំណូល', character: 'អត្តចរិត',
+} as const;
+
 /** §4 fields as [Khmer label, value-as-reported] pairs, in template order. */
 export function financialLines(f: CloseSellParseResult['financial']): Array<[string, string]> {
   const withDetail = (n: number, d?: string) => (d ? `${n} (${d})` : String(n));
+  const L = FINANCIAL_LABELS;
   const out: Array<[string, string]> = [];
-  if (f.cash_in_hand) out.push(['លុយក្នុងដៃ', f.cash_in_hand]);
-  if (f.capability) out.push(['លទ្ឋភាព', CAPABILITY_KH[f.capability]]);
-  if (f.monthly_income) out.push(['ចំណូល/ខែ', f.monthly_income]);
-  if (f.business_owners != null) out.push(['អ្នករកសុី', withDetail(f.business_owners, f.details.business_owners)]);
-  if (f.workers != null) out.push(['អ្នកធ្វើការ', withDetail(f.workers, f.details.workers)]);
-  if (f.family_members != null) out.push(['សមាជិកគ្រួសារ', withDetail(f.family_members, f.details.family_members)]);
-  if (f.earners != null) out.push(['អ្នករកចំណូល', withDetail(f.earners, f.details.earners)]);
-  if (f.character) out.push(['អត្តចរិត', CHARACTER_KH[f.character]]);
+  if (f.cash_in_hand) out.push([L.cash_in_hand, f.cash_in_hand]);
+  if (f.capability) out.push([L.capability, CAPABILITY_KH[f.capability]]);
+  if (f.monthly_income) out.push([L.monthly_income, f.monthly_income]);
+  if (f.business_owners != null) out.push([L.business_owners, withDetail(f.business_owners, f.details.business_owners)]);
+  if (f.workers != null) out.push([L.workers, withDetail(f.workers, f.details.workers)]);
+  if (f.family_members != null) out.push([L.family_members, withDetail(f.family_members, f.details.family_members)]);
+  if (f.earners != null) out.push([L.earners, withDetail(f.earners, f.details.earners)]);
+  if (f.character) out.push([L.character, CHARACTER_KH[f.character]]);
   return out;
 }
 
@@ -319,7 +326,7 @@ function extractOrigin(s2: string): string | null {
 
 // The problem list's labels (as handed out and as staff misspell them), longest
 // first, with their letter for a line typed without one.
-const OBSTACLE_LABELS: Array<[string, string]> = ([
+export const OBSTACLE_LABELS: Array<[string, string]> = ([
   ['ថ្លៃពេក', 'a'], ['ទីតាំងមិនត្រូវ', 'b'], ['គ្មានចំណាប់អារម្មណ៍', 'd'], ['ត្រូវការកម្ចីច្រើន', 'e'],
   ['ជំពាក់គេច្រើន', 'f'], ['ខូចCBC', 'g'], ['ខូច CBC', 'g'], ['ដីរឺផ្ទះតូចពេក', 'h'], ['ដីឬផ្ទះតូចពេក', 'h'],
   ['ផ្សេងៗ', 'i'], ['ផ្សេង ៗ', 'i'], ['ផ្សេង', 'i'], ['ផ្សង', 'i'],
