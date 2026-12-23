@@ -237,9 +237,9 @@ export class SalesCaseRepository {
     days: number,
     follower?: string,
     orgId: OrgId = DEFAULT_ORG,
-    opts: { quickBookOnly?: boolean } = {}
+    opts: { quickBookOnly?: boolean; sourceModels?: string[] } = {}
   ): Promise<CustomerCase[]> {
-    const pipeline = buildStaleCustomersPipeline(days, follower, orgId, opts.quickBookOnly ?? false);
+    const pipeline = buildStaleCustomersPipeline(days, follower, orgId, opts.sourceModels ?? opts.quickBookOnly ?? false);
     return await this.leadsEventsCollection.aggregate<CustomerCase>(pipeline).toArray();
   }
 

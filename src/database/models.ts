@@ -122,4 +122,7 @@ export interface CustomerCase {
     created_at: Date;
   }>;
   total_events: number;
+  // Stale pipeline only: source models seen for the phone, and whether a close-sell booked.
+  import_models?: string[];
+  booked_any?: boolean;
 }
