@@ -38,6 +38,14 @@ export function salesListDailyLimit(env: NodeJS.ProcessEnv = process.env): numbe
   return Number.isFinite(n) && n >= 0 && (env.OUTREACH_SALES_ENTRIES_DAILY || '').trim() !== '' ? n : 15;
 }
 
+/**
+ * The QuickBook-import events of these phones in THIS workspace (not deleted):
+ * another workspace's import must not make a sales-entry number skip the hold.
+ */
+export function quickBookImportFilter(orgId: OrgId, phones: string[]): Record<string, unknown> {
+  return { org_id: orgMatch(orgId), deleted: { $ne: true }, 'source.model': { $in: QUICKBOOK_MODELS }, 'customer.phone': { $in: phones } };
+}
+
 /** A pool number that came only from sales entries (no QuickBook import): held for approval. */
 export function isSalesListOnly(c: Candidate): boolean {
   return !(c.import_models || []).some(m => QUICKBOOK_MODELS.includes(m));
