@@ -422,9 +422,12 @@ export class OutreachRepository {
    * queue never grows past its target.
    */
   async countOutstanding(orgId: OrgId): Promise<number> {
+    // Held sales-entry drafts wait for a person and have their own daily
+    // budget: they must not take queue-target slots from the rest.
     return this.col.countDocuments({
       org_id: orgMatch(orgId),
       status: { $in: ['pending', 'approved'] },
+      hold_for_approval: { $ne: true },
     });
   }
 

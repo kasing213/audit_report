@@ -53,7 +53,8 @@ function daysSince(dateString: string | null | undefined): number | null {
 async function heldToday(orgId: OrgId): Promise<number> {
   const tz = process.env.REPORT_TIMEZONE || 'Asia/Phnom_Penh';
   const range = getZonedDayRangeUtc(getTodayDate(tz), tz);
-  return range ? new OutreachRepository().countHeldSince(orgId, range.start) : 0;
+  // No day range (bad REPORT_TIMEZONE): prepare none rather than lose the cap.
+  return range ? new OutreachRepository().countHeldSince(orgId, range.start) : Number.POSITIVE_INFINITY;
 }
 
 async function selectCandidates(
@@ -74,6 +75,13 @@ async function selectCandidates(
     const wanted = new Set(opts.phones.map((p) => toInternationalPhone(p.trim())));
     const all = await salesRepo.getAllCustomers(undefined, orgId);
     const named = all.filter((c) => c.phone && wanted.has(toInternationalPhone(c.phone.trim())));
+    // Which named numbers came from a QuickBook import: the rest are the
+    // sales-entry list, held for approval when that list is on.
+    if (salesEntriesListOn(orgId)) {
+      const qb = new Set((await DatabaseConnection.getInstance().getDb().collection('leads_events')
+        .distinct('customer.phone', { 'source.model': 'csv-import', 'customer.phone': { $in: named.map(c => c.phone!) } })) as string[]);
+      for (const c of named) c.import_models = qb.has(c.phone!) ? ['csv-import'] : [];
+    }
     // Named phones (manual generate, QuickBook import) still keep the
     // one-message-per-number rule and skip what is already queued.
     const { keep, skipped } = filterCandidates(named, blocks, { explicit: true });
@@ -85,13 +93,12 @@ async function selectCandidates(
   // OUTREACH_SALES_ENTRIES=on (company workspace).
   const candidates = await salesRepo.getStaleCustomers(
     staleDays, opts.followerFilter, orgId, { sourceModels: listSourceModels(orgId) });
-  if (opts.bypassSuppression) {
-    // Backup-retry path: failures may be retried, but never a number already sent to.
-    return filterCandidates(candidates, { ...blocks, failed: new Set() }, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
-  }
   // Pool numbers that may not be messaged are dropped silently, as before:
   // listing every already-contacted number would flood each scan's result.
-  const allowed = filterCandidates(candidates, blocks, { explicit: false }).keep;
+  // Backup-retry path (bypassSuppression): failures may be retried, but never
+  // a number already sent to.
+  const usable = opts.bypassSuppression ? { ...blocks, failed: new Set<string>() } : blocks;
+  const allowed = filterCandidates(candidates, usable, { explicit: false }).keep;
   // Sales-entry list: at most salesListDailyLimit() prepared per day, all held
   // for a person's Approve (manual test week).
   const capped = salesEntriesListOn(orgId)
@@ -100,7 +107,19 @@ async function selectCandidates(
   return capped.slice(0, opts.limit ?? DEFAULT_BATCH_LIMIT);
 }
 
+// One generation per workspace at a time (single app instance): the scan, a
+// top-up and a dashboard Generate must not both use the day's sales-entry budget.
+const orgLocks = new Map<string, Promise<unknown>>();
+
 export async function generateBatch(opts: GenerateOptions): Promise<GenerateResult> {
+  const key = normalizeOrg(opts.orgId ?? DEFAULT_ORG);
+  const previous = orgLocks.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => generateBatchUnlocked(opts));
+  orgLocks.set(key, run.catch(() => undefined));
+  return run;
+}
+
+async function generateBatchUnlocked(opts: GenerateOptions): Promise<GenerateResult> {
   const salesRepo = new SalesCaseRepository();
   const outreachRepo = new OutreachRepository();
   const orgId = normalizeOrg(opts.orgId ?? DEFAULT_ORG);
@@ -129,7 +148,7 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
     // (or auto-approved when this is an automated backup retry). Sales-entry
     // list drafts are always held for a person's Approve (manual test week).
     const now = new Date();
-    const held = !opts.phones?.length && salesEntriesListOn(orgId) && isSalesListOnly(customer);
+    const held = salesEntriesListOn(orgId) && isSalesListOnly(customer);
     const autoApprove = Boolean(opts.autoApprove) && !held;
     toInsert.push({
       org_id: orgId,
