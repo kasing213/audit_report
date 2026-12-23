@@ -5,7 +5,11 @@ import { Logger } from '../utils/logger';
 import { toInternationalPhone } from '../utils/phone-utils';
 import { OutreachRepository, OutreachProposalDocument } from './outreach-repository';
 import DatabaseConnection from '../database/connection';
-import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks } from './outreach-candidate-rules';
+import {
+  capSalesList, cutoffDateFor, filterCandidates, isSalesListOnly, listSourceModels, loadCandidateBlocks,
+  salesEntriesListOn, salesListDailyLimit,
+} from './outreach-candidate-rules';
+import { getTodayDate, getZonedDayRangeUtc } from '../utils/time';
 import { getStaticOutreachMessage } from './static-template';
 import { OrgId, DEFAULT_ORG, normalizeOrg } from './orgs';
 
@@ -45,6 +49,14 @@ function daysSince(dateString: string | null | undefined): number | null {
   return Math.floor((Date.now() - parsed) / (1000 * 60 * 60 * 24));
 }
 
+/** Held sales-entry drafts already made today (report timezone). */
+async function heldToday(orgId: OrgId): Promise<number> {
+  const tz = process.env.REPORT_TIMEZONE || 'Asia/Phnom_Penh';
+  const range = getZonedDayRangeUtc(getTodayDate(tz), tz);
+  // No day range (bad REPORT_TIMEZONE): prepare none rather than lose the cap.
+  return range ? new OutreachRepository().countHeldSince(orgId, range.start) : Number.POSITIVE_INFINITY;
+}
+
 async function selectCandidates(
   salesRepo: SalesCaseRepository,
   opts: GenerateOptions,
@@ -63,6 +75,13 @@ async function selectCandidates(
     const wanted = new Set(opts.phones.map((p) => toInternationalPhone(p.trim())));
     const all = await salesRepo.getAllCustomers(undefined, orgId);
     const named = all.filter((c) => c.phone && wanted.has(toInternationalPhone(c.phone.trim())));
+    // Which named numbers came from a QuickBook import: the rest are the
+    // sales-entry list, held for approval when that list is on.
+    if (salesEntriesListOn(orgId)) {
+      const qb = new Set((await DatabaseConnection.getInstance().getDb().collection('leads_events')
+        .distinct('customer.phone', { 'source.model': 'csv-import', 'customer.phone': { $in: named.map(c => c.phone!) } })) as string[]);
+      for (const c of named) c.import_models = qb.has(c.phone!) ? ['csv-import'] : [];
+    }
     // Named phones (manual generate, QuickBook import) still keep the
     // one-message-per-number rule and skip what is already queued.
     const { keep, skipped } = filterCandidates(named, blocks, { explicit: true });
@@ -74,16 +93,33 @@ async function selectCandidates(
   // OUTREACH_SALES_ENTRIES=on (company workspace).
   const candidates = await salesRepo.getStaleCustomers(
     staleDays, opts.followerFilter, orgId, { sourceModels: listSourceModels(orgId) });
-  if (opts.bypassSuppression) {
-    // Backup-retry path: failures may be retried, but never a number already sent to.
-    return filterCandidates(candidates, { ...blocks, failed: new Set() }, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
-  }
   // Pool numbers that may not be messaged are dropped silently, as before:
   // listing every already-contacted number would flood each scan's result.
-  return filterCandidates(candidates, blocks, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
+  // Backup-retry path (bypassSuppression): failures may be retried, but never
+  // a number already sent to.
+  const usable = opts.bypassSuppression ? { ...blocks, failed: new Set<string>() } : blocks;
+  const allowed = filterCandidates(candidates, usable, { explicit: false }).keep;
+  // Sales-entry list: at most salesListDailyLimit() prepared per day, all held
+  // for a person's Approve (manual test week).
+  const capped = salesEntriesListOn(orgId)
+    ? capSalesList(allowed, salesListDailyLimit() - await heldToday(orgId))
+    : allowed;
+  return capped.slice(0, opts.limit ?? DEFAULT_BATCH_LIMIT);
 }
 
+// One generation per workspace at a time (single app instance): the scan, a
+// top-up and a dashboard Generate must not both use the day's sales-entry budget.
+const orgLocks = new Map<string, Promise<unknown>>();
+
 export async function generateBatch(opts: GenerateOptions): Promise<GenerateResult> {
+  const key = normalizeOrg(opts.orgId ?? DEFAULT_ORG);
+  const previous = orgLocks.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => generateBatchUnlocked(opts));
+  orgLocks.set(key, run.catch(() => undefined));
+  return run;
+}
+
+async function generateBatchUnlocked(opts: GenerateOptions): Promise<GenerateResult> {
   const salesRepo = new SalesCaseRepository();
   const outreachRepo = new OutreachRepository();
   const orgId = normalizeOrg(opts.orgId ?? DEFAULT_ORG);
@@ -109,8 +145,11 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
     }
 
     // AI generation disabled: send a fixed Khmer template, held for manual approval
-    // (or auto-approved when this is an automated backup retry).
+    // (or auto-approved when this is an automated backup retry). Sales-entry
+    // list drafts are always held for a person's Approve (manual test week).
     const now = new Date();
+    const held = salesEntriesListOn(orgId) && isSalesListOnly(customer);
+    const autoApprove = Boolean(opts.autoApprove) && !held;
     toInsert.push({
       org_id: orgId,
       generation_id: generationId,
@@ -120,19 +159,22 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
       days_since_contact: daysSince(customer.last_update_date),
       follower: customer.follower,
       message: staticMessage,
-      reasoning: opts.autoApprove
-        ? 'static template (auto-approved by workspace setting)'
-        : 'static template (AI generation disabled)',
-      status: opts.autoApprove ? 'approved' : 'pending',
+      reasoning: held
+        ? 'sales-entry list, 45 days (test week: approve by hand)'
+        : autoApprove
+          ? 'static template (auto-approved by workspace setting)'
+          : 'static template (AI generation disabled)',
+      status: autoApprove ? 'approved' : 'pending',
       skipped_reason: null,
       failed_reason: null,
       custom_image_id: null,
       created_at: now,
-      approved_at: opts.autoApprove ? now : null,
-      approved_by: opts.autoApprove ? 'auto-approve' : null,
+      approved_at: autoApprove ? now : null,
+      approved_by: autoApprove ? 'auto-approve' : null,
       sent_at: null,
       lease_expires_at: null,
       model: 'static',
+      ...(held ? { hold_for_approval: true } : {}),
     });
     details.push({ phone: intlPhone, outcome: 'created' });
   }

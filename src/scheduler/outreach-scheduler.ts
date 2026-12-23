@@ -275,7 +275,9 @@ export class OutreachScheduler {
     const counts = await repo.counts(orgId);
     if (counts.approved > 0 || counts.in_flight > 0) return;
 
-    // Drain the pending reservoir before drafting any more contacts.
+    // Drain the pending reservoir before drafting any more contacts. Held
+    // sales-entry drafts are not part of it (only a person releases them), and
+    // the day's sales-entry budget stops more of them being drafted.
     const released = await repo.approveNextPendingWindow(orgId, 'auto-approve', this.autoApproveWindow());
     if (released > 0) {
       Logger.info(`Outreach top-up org=${orgId}: released ${released} pending proposals into approved window`);
