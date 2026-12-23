@@ -78,15 +78,18 @@ const COLLECTION = 'outreach_suppressions';
  * Was: how long a successfully-contacted number stayed out of the pool. Since
  * 23 Dec 2026 a contacted number is never messaged again (Bud: one message per
  * number), so 'contacted' no longer expires; eligible_again_at is ignored by
- * every reader and left null on new docs. Kept for the old docs' meaning.
+ * every reader. New docs store CONTACTED_FOREVER there, so code from before
+ * this change (a rollback) still reads them as "not yet": never null, which
+ * the old reader took as "eligible now".
  */
 export const CONTACT_COOLDOWN_DAYS = 180;
+export const CONTACTED_FOREVER = new Date('9999-12-31T00:00:00Z');
 
 // Statuses/kinds that ALWAYS block a phone from normal generation. 'deferred'
 // used to be a temporary park that expired on its own; as of 2026-08 there is
 // no automatic retry for anything, so it's permanent like privacy/invalid.
-const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
-const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
+export const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
+export const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
 
 // 'contacted' is lowest priority: it's not a failure at all, so any real
 // failure kind (even 'transient') on a formerly-contacted phone should win.
@@ -315,7 +318,7 @@ export class OutreachSuppressionRepository {
           failure_kind: 'contacted' as SuppressionKind,
           status: 'active' as SuppressionStatus,
           contacted_at: contactedAt,
-          eligible_again_at: null,
+          eligible_again_at: CONTACTED_FOREVER,
           last_failed_at: contactedAt,
           last_failed_reason: 'contacted — one message per number',
           next_retry_at: null,

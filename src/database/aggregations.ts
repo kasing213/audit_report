@@ -301,16 +301,7 @@ export function buildStaleCustomersPipeline(
           }
         },
         total_events: { $sum: 1 },
-        import_models: { $addToSet: '$source.model' },
-        // A close-sell that booked (booked field, or "កក់=N" in older notes).
-        booked_any: {
-          $max: {
-            $or: [
-              { $gt: [{ $ifNull: ['$booked', 0] }, 0] },
-              { $regexMatch: { input: { $ifNull: ['$note', ''] }, regex: '(^|; )កក់=[1-9]' } }
-            ]
-          }
-        }
+        import_models: { $addToSet: '$source.model' }
       }
     },
     {
@@ -339,8 +330,7 @@ export function buildStaleCustomersPipeline(
         latest_note: 1,
         history: 1,
         total_events: 1,
-        import_models: 1,
-        booked_any: 1
+        import_models: 1
       }
     },
     { $sort: { last_update_date: 1 } }

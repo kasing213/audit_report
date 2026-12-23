@@ -32,6 +32,8 @@ import { Logger } from '../utils/logger';
 import { notifyOutreachFailure, AlertKind } from '../outreach/outreach-alerts';
 import { notifyInboundReply } from '../outreach/inbound-alerts';
 import { InboundMessagesRepository } from '../database/inbound-messages-repository';
+import { claimNextSendable, wasContactedBefore } from '../outreach/outreach-candidate-rules';
+import DatabaseConnection from '../database/connection';
 import { ObjectId } from 'mongodb';
 
 const router = express.Router();
@@ -999,14 +1001,24 @@ router.post('/claim', async (req: Request, res: Response) => {
     if (state.auto_approve) {
       await repo.approveNextPendingWindow(org, 'auto-approve', autoApproveWindow());
     }
-    const proposal = await repo.claimNextApproved(org, LEASE_MS, async (expired) => {
-      // Capped re-leases that finally flip to failed call this hook.
-      try {
-        await notifyOutreachFailure(expired, 'lease-expired', { reason: 'lease expired without resolution (3rd attempt)' });
-      } catch (err) {
-        Logger.error('lease-expired alert failed', err as Error);
+    // One message per number: a queued sales message for a number sent to
+    // before (any format) is set aside as skipped, and the next one is claimed.
+    const db = DatabaseConnection.getInstance().getDb();
+    const proposal = await claimNextSendable(
+      () => repo.claimNextApproved(org, LEASE_MS, async (expired) => {
+        // Capped re-leases that finally flip to failed call this hook.
+        try {
+          await notifyOutreachFailure(expired, 'lease-expired', { reason: 'lease expired without resolution (3rd attempt)' });
+        } catch (err) {
+          Logger.error('lease-expired alert failed', err as Error);
+        }
+      }),
+      (p) => wasContactedBefore(db, org, p.customer_phone),
+      async (p) => {
+        await repo.skipClaimed(p._id!, org, 'contacted before (one message per number)');
+        Logger.info(`outreach claim org=${org}: set aside ${p._id} — number contacted before`);
       }
-    });
+    );
 
     if (!proposal) {
       // Nothing to send — release the reservation so the cap reflects real sends only.

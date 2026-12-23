@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CandidateBlocks, cutoffDateFor, filterCandidates, listSourceModels, salesEntriesListOn, skipReason,
+  CandidateBlocks, claimNextSendable, cutoffDateFor, filterCandidates, listSourceModels, salesEntriesListOn, skipReason,
 } from '../../src/outreach/outreach-candidate-rules';
 import { buildStaleCustomersPipeline } from '../../src/database/aggregations';
 import { phoneKeys } from '../../src/reports/dupe-flags';
 
 const keys = (...phones: string[]) => new Set(phones.flatMap(p => phoneKeys(p)));
-const none = (): CandidateBlocks => ({ contacted: new Set(), queued: new Set(), failed: new Set(), recent: new Set() });
+const none = (): CandidateBlocks => ({ contacted: new Set(), queued: new Set(), failed: new Set(), recent: new Set(), booked: new Set() });
 const qb = (phone: string) => ({ phone, import_models: ['csv-import'] });
 const sales = (phone: string, extra: object = {}) => ({ phone, import_models: ['bulk-telegram'], ...extra });
 
@@ -59,6 +59,7 @@ test('once only: a number already queued is not queued twice, on any path', () =
 test('one batch never holds the same number twice, even written two ways', () => {
   const r = filterCandidates([qb('012345678'), qb('+85512345678'), qb('015555555')], none(), { explicit: false });
   assert.deepEqual(r.keep.map(c => c.phone), ['012345678', '015555555']);
+  assert.deepEqual(r.skipped, [{ phone: '+85512345678', reason: 'same number twice in this batch' }]);
 });
 
 test('the pool skips permanent failures and numbers active since the cutoff in another format; named phones do not', () => {
@@ -69,11 +70,40 @@ test('the pool skips permanent failures and numbers active since the cutoff in a
   assert.equal(skipReason(qb('022222222'), blocks, { explicit: true }), null);
 });
 
-test('sales-entry list leaves out booked customers and two-number fields; QuickBook numbers are judged as before', () => {
-  assert.equal(skipReason(sales('012345678', { booked_any: true }), none(), { explicit: false }), 'booked already');
+test('sales-entry list leaves out booked customers (booking in any phone format) and two-number fields; QuickBook numbers are judged as before', () => {
+  const booked = { ...none(), booked: keys('+85512345678/098765432') };
+  assert.equal(skipReason(sales('012345678'), booked, { explicit: false }), 'booked already');
+  assert.equal(skipReason(sales('+85598765432'), booked, { explicit: false }), 'booked already');
   assert.equal(skipReason(sales('012345678/098765432'), none(), { explicit: false }), 'two numbers in one field');
   assert.equal(skipReason(sales('012345678'), none(), { explicit: false }), null);
-  assert.equal(skipReason({ ...qb('012345678'), booked_any: true }, none(), { explicit: false }), null);
+  assert.equal(skipReason(qb('012345678'), booked, { explicit: false }), null);
+});
+
+// ── last check when the worker claims a message ──
+
+test('claim: a queued sales message for a number sent to before is set aside, the next one is claimed', async () => {
+  const queue = [{ customer_phone: '+85511111111' }, { customer_phone: '+85522222222' }];
+  const setAside: string[] = [];
+  const got = await claimNextSendable(
+    async () => queue.shift() ?? null,
+    async p => p.customer_phone === '+85511111111',
+    async p => { setAside.push(p.customer_phone); },
+  );
+  assert.equal(got?.customer_phone, '+85522222222');
+  assert.deepEqual(setAside, ['+85511111111']);
+});
+
+test('claim: payment messages are never set aside; an empty queue gives nothing', async () => {
+  const pay = { customer_phone: '+85511111111', type: 'payment' };
+  assert.equal(await claimNextSendable(async () => pay, async () => true, async () => { throw new Error('no'); }), pay);
+  assert.equal(await claimNextSendable(async () => null, async () => true, async () => {}), null);
+});
+
+test('claim: stops after setting aside a bounded number in one claim', async () => {
+  let claimed = 0;
+  const got = await claimNextSendable(async () => ({ customer_phone: `+8551000000${claimed++}` }), async () => true, async () => {}, 3);
+  assert.equal(got, null);
+  assert.equal(claimed, 4);
 });
 
 test('no phone is never drafted', () => {

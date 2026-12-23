@@ -54,7 +54,8 @@ async function selectCandidates(
   const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
   // Read-only: who was ever sent to, who is queued, who failed for good, and
   // who was active since the cutoff in any phone format (outreach-candidate-rules).
-  const blocks = await loadCandidateBlocks(DatabaseConnection.getInstance().getDb(), orgId, cutoffDateFor(staleDays));
+  const named = Boolean(opts.phones && opts.phones.length > 0);
+  const blocks = await loadCandidateBlocks(DatabaseConnection.getInstance().getDb(), orgId, cutoffDateFor(staleDays), { explicit: named });
   const record = (skipped: Array<{ phone: string; reason: string }>) =>
     skipped.forEach(s => details.push({ phone: s.phone, outcome: 'skipped', reason: s.reason }));
 
