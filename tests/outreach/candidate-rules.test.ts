@@ -143,3 +143,12 @@ test('manual week: 15 a day unless OUTREACH_SALES_ENTRIES_DAILY says otherwise',
   assert.equal(salesListDailyLimit({ OUTREACH_SALES_ENTRIES_DAILY: '0' }), 0);
   assert.equal(salesListDailyLimit({ OUTREACH_SALES_ENTRIES_DAILY: 'lots' }), 15);
 });
+
+test('named phones: the QuickBook lookup stays in this workspace and skips deleted records', () => {
+  const { quickBookImportFilter } = require('../../src/outreach/outreach-candidate-rules');
+  assert.deepEqual(quickBookImportFilter('company', ['+85512345678']), {
+    org_id: { $in: [null, 'company'] }, deleted: { $ne: true },
+    'source.model': { $in: ['csv-import'] }, 'customer.phone': { $in: ['+85512345678'] },
+  });
+  assert.equal(quickBookImportFilter('personal', []).org_id, 'personal');
+});

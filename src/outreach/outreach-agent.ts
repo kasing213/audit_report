@@ -7,7 +7,7 @@ import { OutreachRepository, OutreachProposalDocument } from './outreach-reposit
 import DatabaseConnection from '../database/connection';
 import {
   capSalesList, cutoffDateFor, filterCandidates, isSalesListOnly, listSourceModels, loadCandidateBlocks,
-  salesEntriesListOn, salesListDailyLimit,
+  quickBookImportFilter, salesEntriesListOn, salesListDailyLimit,
 } from './outreach-candidate-rules';
 import { getTodayDate, getZonedDayRangeUtc } from '../utils/time';
 import { getStaticOutreachMessage } from './static-template';
@@ -79,7 +79,7 @@ async function selectCandidates(
     // sales-entry list, held for approval when that list is on.
     if (salesEntriesListOn(orgId)) {
       const qb = new Set((await DatabaseConnection.getInstance().getDb().collection('leads_events')
-        .distinct('customer.phone', { 'source.model': 'csv-import', 'customer.phone': { $in: named.map(c => c.phone!) } })) as string[]);
+        .distinct('customer.phone', quickBookImportFilter(orgId, named.map(c => c.phone!)))) as string[]);
       for (const c of named) c.import_models = qb.has(c.phone!) ? ['csv-import'] : [];
     }
     // Named phones (manual generate, QuickBook import) still keep the
