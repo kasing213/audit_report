@@ -1,3 +1,9 @@
+// Telegram API URLs carry the bot token (/bot<id>:<secret>/method). Telegraf
+// redacts it in error.message only; the stack can still hold it.
+export function redactBotToken(text: string): string {
+  return text.replace(/\/(bot|user)(\d+):[^/\s]+/g, '/$1$2:[REDACTED]');
+}
+
 export class Logger {
   private static formatMessage(level: string, message: string): string {
     const timestamp = new Date().toISOString();
@@ -9,9 +15,9 @@ export class Logger {
   }
 
   static error(message: string, error?: Error): void {
-    console.error(this.formatMessage('ERROR', message));
+    console.error(this.formatMessage('ERROR', redactBotToken(message)));
     if (error) {
-      console.error(error.stack);
+      console.error(redactBotToken(error.stack ?? error.message));
     }
   }
 

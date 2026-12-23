@@ -112,3 +112,24 @@ test('launch retry: a real Telegraf bot reconnects after a network error at star
   server.closeAllConnections();
   await new Promise(r => server.close(r));
 });
+
+// The retry logs Telegram errors on every attempt; their stack may hold the
+// bot token in the API URL. Logger.error redacts it in message and stack.
+import { Logger } from '../../src/utils/logger';
+
+test('Logger.error never prints a Telegram bot token', () => {
+  const lines: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try {
+    const err = new Error('request to https://api.telegram.org/bot123456:AAH-secret_Token/getMe failed');
+    err.stack = `FetchError: request to https://api.telegram.org/bot123456:AAH-secret_Token/getMe failed\n    at x (y.js:1:1)`;
+    Logger.error('send failed https://api.telegram.org/bot123456:AAH-secret_Token/sendPhoto', err);
+  } finally {
+    console.error = orig;
+  }
+  const out = lines.join('\n');
+  assert.doesNotMatch(out, /AAH-secret_Token/);
+  assert.match(out, /bot123456:\[REDACTED\]\/getMe/);
+  assert.match(out, /bot123456:\[REDACTED\]\/sendPhoto/);
+});
