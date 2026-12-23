@@ -16,6 +16,7 @@ import { GroupConfigManager } from '../utils/group-config';
 import { chatRole, describeChat, routePaste, WRONG_GROUP_REPLY } from './routing';
 import { isInlineExpired } from './actions/inline-edit-delete';
 import { JpgReportGenerator } from '../reports/jpg-report';
+import { keepLaunched } from './launch-retry';
 import { DailyExcelReportGenerator } from '../reports/daily-excel-report';
 import { getDateNDaysAgo } from '../utils/time';
 import dotenv from 'dotenv';
@@ -24,6 +25,7 @@ dotenv.config();
 
 export class TelegrafBotService {
   private bot: Telegraf;
+  private stopping = false; // set by stop(): no relaunch while the app shuts down
   private repository: SalesCaseRepository;
   private crmCommand: CrmCommand;
   private customersCommand: CustomersCommand;
@@ -538,11 +540,18 @@ export class TelegrafBotService {
   public async start(): Promise<void> {
     // Telegraf's bot.launch() resolves only when the bot stops. Awaiting it
     // would block main() and prevent every cron scheduler (daily reports,
-    // promise reminders, outreach scan) from ever being registered. Fire it
-    // off in the background and surface launch errors via the catch handler.
-    this.bot.launch().catch((error) => {
-      Logger.error('Bot polling crashed', error as Error);
-    });
+    // promise reminders, outreach scan) from ever being registered. Run it in
+    // the background, relaunching after a failed start or a crash: before,
+    // one network error at boot left the bot deaf until a restart.
+    void keepLaunched(
+      () => this.bot.launch(() => Logger.info('Telegram bot connected; polling for updates')),
+      {
+        isStopping: () => this.stopping,
+        onError: (error, attempt, waitMs) => {
+          Logger.error(`Bot polling crashed (attempt ${attempt}); relaunching in ${waitMs / 1000}s`, error as Error);
+        },
+      }
+    );
     Logger.info('Telegraf bot started successfully');
   }
 
@@ -594,7 +603,13 @@ export class TelegrafBotService {
   }
 
   public stop(): void {
-    this.bot.stop();
+    this.stopping = true;
+    try {
+      this.bot.stop();
+    } catch (error) {
+      // Not polling (e.g. waiting to relaunch): nothing to stop.
+      Logger.warn(`Telegraf bot stop: ${(error as Error).message}`);
+    }
     Logger.info('Telegraf bot stopped');
   }
 }
