@@ -4,7 +4,8 @@ import { CustomerCase } from '../database/models';
 import { Logger } from '../utils/logger';
 import { toInternationalPhone } from '../utils/phone-utils';
 import { OutreachRepository, OutreachProposalDocument } from './outreach-repository';
-import { OutreachSuppressionRepository } from './outreach-suppression-repository';
+import DatabaseConnection from '../database/connection';
+import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks } from './outreach-candidate-rules';
 import { getStaticOutreachMessage } from './static-template';
 import { OrgId, DEFAULT_ORG, normalizeOrg } from './orgs';
 
@@ -47,29 +48,39 @@ function daysSince(dateString: string | null | undefined): number | null {
 async function selectCandidates(
   salesRepo: SalesCaseRepository,
   opts: GenerateOptions,
-  orgId: OrgId
+  orgId: OrgId,
+  details: GenerateResult['details']
 ): Promise<CustomerCase[]> {
+  const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
+  // Read-only: who was ever sent to, who is queued, who failed for good, and
+  // who was active since the cutoff in any phone format (outreach-candidate-rules).
+  const named = Boolean(opts.phones && opts.phones.length > 0);
+  const blocks = await loadCandidateBlocks(DatabaseConnection.getInstance().getDb(), orgId, cutoffDateFor(staleDays), { explicit: named });
+  const record = (skipped: Array<{ phone: string; reason: string }>) =>
+    skipped.forEach(s => details.push({ phone: s.phone, outcome: 'skipped', reason: s.reason }));
+
   if (opts.phones && opts.phones.length > 0) {
     const wanted = new Set(opts.phones.map((p) => toInternationalPhone(p.trim())));
     const all = await salesRepo.getAllCustomers(undefined, orgId);
-    return all.filter((c) => c.phone && wanted.has(toInternationalPhone(c.phone.trim())));
+    const named = all.filter((c) => c.phone && wanted.has(toInternationalPhone(c.phone.trim())));
+    // Named phones (manual generate, QuickBook import) still keep the
+    // one-message-per-number rule and skip what is already queued.
+    const { keep, skipped } = filterCandidates(named, blocks, { explicit: true });
+    record(skipped);
+    return keep;
   }
 
-  const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
-  // quickBookOnly: outreach targets only numbers that came from the QuickBook
-  // spreadsheet import. The CRM's own stale reports deliberately do not pass
-  // this — they still cover every customer.
+  // QuickBook-import numbers at the 45-day mark; sales entries join only when
+  // OUTREACH_SALES_ENTRIES=on (company workspace).
   const candidates = await salesRepo.getStaleCustomers(
-    staleDays, opts.followerFilter, orgId, { quickBookOnly: true });
+    staleDays, opts.followerFilter, orgId, { sourceModels: listSourceModels(orgId) });
   if (opts.bypassSuppression) {
-    return candidates.slice(0, opts.limit ?? DEFAULT_BATCH_LIMIT);
+    // Backup-retry path: failures may be retried, but never a number already sent to.
+    return filterCandidates(candidates, { ...blocks, failed: new Set() }, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
   }
-  // Drop phones on the suppression list BEFORE slicing, so a batch isn't wasted
-  // on numbers that already failed (privacy/invalid). See OutreachSuppressionRepository.
-  const suppressed = await new OutreachSuppressionRepository().getSuppressedPhones(orgId);
-  return candidates
-    .filter((c) => c.phone && !suppressed.has(toInternationalPhone(c.phone.trim())))
-    .slice(0, opts.limit ?? DEFAULT_BATCH_LIMIT);
+  // Pool numbers that may not be messaged are dropped silently, as before:
+  // listing every already-contacted number would flood each scan's result.
+  return filterCandidates(candidates, blocks, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
 }
 
 export async function generateBatch(opts: GenerateOptions): Promise<GenerateResult> {
@@ -80,7 +91,7 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
   const details: GenerateResult['details'] = [];
   const toInsert: OutreachProposalDocument[] = [];
 
-  const candidates = await selectCandidates(salesRepo, opts, orgId);
+  const candidates = await selectCandidates(salesRepo, opts, orgId, details);
   Logger.info(`outreach.generateBatch(${generationId}) org=${orgId}: ${candidates.length} candidates`);
   const staticMessage = await getStaticOutreachMessage(orgId);
 

@@ -257,8 +257,11 @@ export function buildStaleCustomersPipeline(
   daysThreshold: number,
   follower?: string,
   orgId: OrgId = DEFAULT_ORG,
-  quickBookOnly = false
+  // true = QuickBook only (csv-import), as before; a list = keep phones with an
+  // event from any of these source models (outreach: QuickBook + sales entries).
+  quickBookOnly: boolean | string[] = false
 ): Document[] {
+  const sourceModels = quickBookOnly === true ? ['csv-import'] : Array.isArray(quickBookOnly) ? quickBookOnly : null;
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() - daysThreshold);
   const cutoffStr = cutoffDate.toISOString().slice(0, 10);
@@ -306,11 +309,11 @@ export function buildStaleCustomersPipeline(
         last_update_date: { $lte: cutoffStr }
       }
     },
-    // Outreach only: keep customers with at least one spreadsheet-import event
-    // (the QuickBook lists). Opt-in because this pipeline also backs the /crm
-    // bot command and the CRM dashboard's stale view, and those must keep
-    // showing every customer regardless of where the lead came from.
-    ...(quickBookOnly ? [{ $match: { import_models: 'csv-import' } }] : []),
+    // Outreach only: keep customers with at least one event from the chosen
+    // sources (QuickBook imports, plus sales entries when that list is on).
+    // Opt-in because this pipeline also backs the /crm bot command and the CRM
+    // dashboard's stale view, and those must keep showing every customer.
+    ...(sourceModels ? [{ $match: { import_models: { $in: sourceModels } } }] : []),
     {
       $project: {
         _id: 0,
@@ -326,7 +329,8 @@ export function buildStaleCustomersPipeline(
         current_temperature: 1,
         latest_note: 1,
         history: 1,
-        total_events: 1
+        total_events: 1,
+        import_models: 1
       }
     },
     { $sort: { last_update_date: 1 } }

@@ -73,19 +73,23 @@ export interface OutreachSuppressionDocument {
 }
 
 const COLLECTION = 'outreach_suppressions';
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long a successfully-contacted number stays out of the pool. Replaces the
- * old behaviour where OUTREACH_STALE_DAYS (45) governed re-contact.
+ * Was: how long a successfully-contacted number stayed out of the pool. Since
+ * 23 Dec 2026 a contacted number is never messaged again (Bud: one message per
+ * number), so 'contacted' no longer expires; eligible_again_at is ignored by
+ * every reader. New docs store CONTACTED_FOREVER there, so code from before
+ * this change (a rollback) still reads them as "not yet": never null, which
+ * the old reader took as "eligible now".
  */
 export const CONTACT_COOLDOWN_DAYS = 180;
+export const CONTACTED_FOREVER = new Date('9999-12-31T00:00:00Z');
 
 // Statuses/kinds that ALWAYS block a phone from normal generation. 'deferred'
 // used to be a temporary park that expired on its own; as of 2026-08 there is
 // no automatic retry for anything, so it's permanent like privacy/invalid.
-const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
-const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
+export const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
+export const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
 
 // 'contacted' is lowest priority: it's not a failure at all, so any real
 // failure kind (even 'transient') on a formerly-contacted phone should win.
@@ -229,7 +233,8 @@ export class OutreachSuppressionRepository {
     // (last_failed_at/last_failed_reason) but leave failure_kind/eligible_again_at/
     // contacted_at untouched while the cooldown is still running. Once
     // eligible_again_at has passed, fall through to the normal higherKind merge.
-    if (prev && prev.failure_kind === 'contacted' && prev.eligible_again_at && prev.eligible_again_at > now) {
+    // Contacted is permanent now (one message per number), so whatever the clock says.
+    if (prev && prev.failure_kind === 'contacted') {
       await this.col.updateOne(
         { org_id: org, customer_phone: phone },
         { $set: { last_failed_at: now, last_failed_reason: input.reason, updated_at: now } }
@@ -281,8 +286,8 @@ export class OutreachSuppressionRepository {
   }
 
   /**
-   * Record a successful send, starting this phone's 180-day cooldown for this
-   * workspace. Overwrites any prior failure record for the same (org, phone) —
+   * Record a successful send. The phone is never drafted again for this
+   * workspace (one message per number). Overwrites any prior failure record for the same (org, phone) —
    * a number that finally delivered is contacted, not failed, so it also leaves
    * the Failed list. `last_failed_at` is set alongside `contacted_at` purely so
    * the existing `list_idx` sort and the failed-numbers UI have a non-null date
@@ -299,7 +304,6 @@ export class OutreachSuppressionRepository {
     const phone = toInternationalPhone(input.phone.trim());
     const orgId = input.orgId ?? DEFAULT_ORG;
     const contactedAt = input.sentAt ?? new Date();
-    const eligibleAgainAt = new Date(contactedAt.getTime() + CONTACT_COOLDOWN_DAYS * DAY_MS);
     const now = new Date();
 
     await this.col.updateOne(
@@ -314,9 +318,9 @@ export class OutreachSuppressionRepository {
           failure_kind: 'contacted' as SuppressionKind,
           status: 'active' as SuppressionStatus,
           contacted_at: contactedAt,
-          eligible_again_at: eligibleAgainAt,
+          eligible_again_at: CONTACTED_FOREVER,
           last_failed_at: contactedAt,
-          last_failed_reason: `contacted — ${CONTACT_COOLDOWN_DAYS}d cooldown`,
+          last_failed_reason: 'contacted — one message per number',
           next_retry_at: null,
           last_proposal_id: input.proposalId ?? null,
           customer_name: input.customerName ?? null,
@@ -340,16 +344,18 @@ export class OutreachSuppressionRepository {
   /**
    * Phones this workspace must not draft. Two independent reasons:
    *   - a permanent failure (privacy / invalid / deferred), which never expires;
-   *   - an active contact cooldown, which expires at eligible_again_at.
+   *   - contacted once already, which never expires either (one message per
+   *     number; the old eligible_again_at clock is ignored).
+   * Generation itself goes through outreach-candidate-rules, which also checks
+   * sent proposals and outreach lead events, in every phone format.
    */
   async getSuppressedPhones(orgId: OrgId = DEFAULT_ORG): Promise<Set<string>> {
-    const now = new Date();
     const cursor = this.col.find(
       {
         org_id: orgMatch(orgId),
         $or: [
           { failure_kind: { $in: SUPPRESSING_KINDS }, status: { $in: SUPPRESSING_STATUSES } },
-          { failure_kind: 'contacted', eligible_again_at: { $gt: now } },
+          { failure_kind: 'contacted' },
         ],
       },
       { projection: { customer_phone: 1, _id: 0 } }

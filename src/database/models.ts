@@ -122,4 +122,6 @@ export interface CustomerCase {
     created_at: Date;
   }>;
   total_events: number;
+  // Stale pipeline only: source models seen for the phone.
+  import_models?: string[];
 }

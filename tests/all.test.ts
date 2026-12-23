@@ -19,6 +19,7 @@ import './bulk/bulk-template.test';
 import './bulk/bulk-other-status.test';
 import './groups/closing-group.test';
 import './bot/launch-retry.test';
+import './outreach/candidate-rules.test';
 import './staff/staff-resolver.test';
 import './reports/follower-daily.test';
 import './reports/daily-excel.test';

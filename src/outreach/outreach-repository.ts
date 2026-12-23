@@ -351,6 +351,15 @@ export class OutreachRepository {
     );
   }
 
+  /** A claimed (in_flight) proposal that must not be sent: skipped, with the reason. */
+  async skipClaimed(id: ObjectId, orgId: OrgId, reason: string): Promise<boolean> {
+    const result = await this.col.updateOne(
+      { _id: id, org_id: orgMatch(orgId), status: 'in_flight' },
+      { $set: { status: 'skipped', skipped_reason: reason, lease_expires_at: null } }
+    );
+    return result.modifiedCount > 0;
+  }
+
   async markSent(id: string, orgId: OrgId): Promise<boolean> {
     try {
       const result = await this.col.updateOne(
