@@ -5,7 +5,11 @@ import { Logger } from '../utils/logger';
 import { toInternationalPhone } from '../utils/phone-utils';
 import { OutreachRepository, OutreachProposalDocument } from './outreach-repository';
 import DatabaseConnection from '../database/connection';
-import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks } from './outreach-candidate-rules';
+import {
+  capSalesList, cutoffDateFor, filterCandidates, isSalesListOnly, listSourceModels, loadCandidateBlocks,
+  salesEntriesListOn, salesListDailyLimit,
+} from './outreach-candidate-rules';
+import { getTodayDate, getZonedDayRangeUtc } from '../utils/time';
 import { getStaticOutreachMessage } from './static-template';
 import { OrgId, DEFAULT_ORG, normalizeOrg } from './orgs';
 
@@ -45,6 +49,13 @@ function daysSince(dateString: string | null | undefined): number | null {
   return Math.floor((Date.now() - parsed) / (1000 * 60 * 60 * 24));
 }
 
+/** Held sales-entry drafts already made today (report timezone). */
+async function heldToday(orgId: OrgId): Promise<number> {
+  const tz = process.env.REPORT_TIMEZONE || 'Asia/Phnom_Penh';
+  const range = getZonedDayRangeUtc(getTodayDate(tz), tz);
+  return range ? new OutreachRepository().countHeldSince(orgId, range.start) : 0;
+}
+
 async function selectCandidates(
   salesRepo: SalesCaseRepository,
   opts: GenerateOptions,
@@ -80,7 +91,13 @@ async function selectCandidates(
   }
   // Pool numbers that may not be messaged are dropped silently, as before:
   // listing every already-contacted number would flood each scan's result.
-  return filterCandidates(candidates, blocks, { explicit: false, limit: opts.limit ?? DEFAULT_BATCH_LIMIT }).keep;
+  const allowed = filterCandidates(candidates, blocks, { explicit: false }).keep;
+  // Sales-entry list: at most salesListDailyLimit() prepared per day, all held
+  // for a person's Approve (manual test week).
+  const capped = salesEntriesListOn(orgId)
+    ? capSalesList(allowed, salesListDailyLimit() - await heldToday(orgId))
+    : allowed;
+  return capped.slice(0, opts.limit ?? DEFAULT_BATCH_LIMIT);
 }
 
 export async function generateBatch(opts: GenerateOptions): Promise<GenerateResult> {
@@ -109,8 +126,11 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
     }
 
     // AI generation disabled: send a fixed Khmer template, held for manual approval
-    // (or auto-approved when this is an automated backup retry).
+    // (or auto-approved when this is an automated backup retry). Sales-entry
+    // list drafts are always held for a person's Approve (manual test week).
     const now = new Date();
+    const held = !opts.phones?.length && salesEntriesListOn(orgId) && isSalesListOnly(customer);
+    const autoApprove = Boolean(opts.autoApprove) && !held;
     toInsert.push({
       org_id: orgId,
       generation_id: generationId,
@@ -120,19 +140,22 @@ export async function generateBatch(opts: GenerateOptions): Promise<GenerateResu
       days_since_contact: daysSince(customer.last_update_date),
       follower: customer.follower,
       message: staticMessage,
-      reasoning: opts.autoApprove
-        ? 'static template (auto-approved by workspace setting)'
-        : 'static template (AI generation disabled)',
-      status: opts.autoApprove ? 'approved' : 'pending',
+      reasoning: held
+        ? 'sales-entry list, 45 days (test week: approve by hand)'
+        : autoApprove
+          ? 'static template (auto-approved by workspace setting)'
+          : 'static template (AI generation disabled)',
+      status: autoApprove ? 'approved' : 'pending',
       skipped_reason: null,
       failed_reason: null,
       custom_image_id: null,
       created_at: now,
-      approved_at: opts.autoApprove ? now : null,
-      approved_by: opts.autoApprove ? 'auto-approve' : null,
+      approved_at: autoApprove ? now : null,
+      approved_by: autoApprove ? 'auto-approve' : null,
       sent_at: null,
       lease_expires_at: null,
       model: 'static',
+      ...(held ? { hold_for_approval: true } : {}),
     });
     details.push({ phone: intlPhone, outcome: 'created' });
   }

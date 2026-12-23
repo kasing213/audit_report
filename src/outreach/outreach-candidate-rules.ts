@@ -22,8 +22,39 @@ import { SUPPRESSING_KINDS, SUPPRESSING_STATUSES } from './outreach-suppression-
 export const QUICKBOOK_MODELS = ['csv-import'];
 export const SALES_ENTRY_MODELS = ['bulk-telegram', 'bulk-paste', 'closesell-telegram', 'closesell-telegram:potential'];
 
+/**
+ * The sales-entry list is on with OUTREACH_SALES_ENTRIES=on (company only).
+ * Bud, 23 Dec: the first week is manual, so its drafts are always held for a
+ * person's Approve, whatever the workspace's Auto/Manual mode, and at most
+ * salesListDailyLimit() are prepared per day. There is no automatic mode for it.
+ */
 export function salesEntriesListOn(orgId: OrgId, env: NodeJS.ProcessEnv = process.env): boolean {
   return orgId === DEFAULT_ORG && (env.OUTREACH_SALES_ENTRIES || '').trim().toLowerCase() === 'on';
+}
+
+/** Sales-entry drafts prepared per day (OUTREACH_SALES_ENTRIES_DAILY, default 15 = the daily send cap). */
+export function salesListDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Math.floor(Number(env.OUTREACH_SALES_ENTRIES_DAILY));
+  return Number.isFinite(n) && n >= 0 && (env.OUTREACH_SALES_ENTRIES_DAILY || '').trim() !== '' ? n : 15;
+}
+
+/** A pool number that came only from sales entries (no QuickBook import): held for approval. */
+export function isSalesListOnly(c: Candidate): boolean {
+  return !(c.import_models || []).some(m => QUICKBOOK_MODELS.includes(m));
+}
+
+/**
+ * Today's draft: every QuickBook candidate, plus sales-entry ones up to what
+ * is left of the day's list. Order is kept.
+ */
+export function capSalesList<T extends Candidate>(candidates: T[], remainingToday: number): T[] {
+  let left = Math.max(0, remainingToday);
+  return candidates.filter(c => {
+    if (!isSalesListOnly(c)) return true;
+    if (left <= 0) return false;
+    left--;
+    return true;
+  });
 }
 
 /** The source models the stale pipeline keeps for this workspace. */

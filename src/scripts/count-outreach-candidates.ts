@@ -10,7 +10,7 @@
 import { MongoClient } from 'mongodb';
 import { buildStaleCustomersPipeline } from '../database/aggregations';
 import type { CustomerCase } from '../database/models';
-import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks } from '../outreach/outreach-candidate-rules';
+import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks, salesListDailyLimit } from '../outreach/outreach-candidate-rules';
 import { DEFAULT_STATIC_MESSAGE } from '../outreach/static-template';
 
 async function main(): Promise<void> {
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
       const closeSell = fromSales.filter(c => (c.import_models || []).some(m => m.startsWith('closesell-telegram')));
       console.log(`${label}: would message ${keep.length} (QuickBook ${keep.length - fromSales.length}, sales entries ${fromSales.length}, of which close-sell ${closeSell.length}); left out: ${JSON.stringify(why)}`);
     }
-    console.log(`Daily drafts are capped by the scheduler (queue target and top-ups); this is the whole backlog.`);
+    console.log(`This is the whole backlog. With the list on, at most ${salesListDailyLimit()} sales-entry numbers are prepared per day, each waiting in the CRM's Pending tab for Approve.`);
     // The company workspace's text (DB → env → built-in default), read without the app's connection.
     const saved = await db.collection('outreach_settings').findOne({ _id: 'default:company' as any });
     const text = (saved?.static_message as string | undefined)?.trim() || process.env.OUTREACH_STATIC_MESSAGE?.trim() || DEFAULT_STATIC_MESSAGE;

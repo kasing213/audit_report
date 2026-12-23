@@ -50,6 +50,9 @@ export interface OutreachProposalDocument {
   lease_expires_at: Date | null;
   claim_attempts?: number;
   model: string;
+  // Sales-entry list, manual test week (Bud, 23 Dec): stays pending until a
+  // person approves it; automatic release (approveNextPendingWindow) skips it.
+  hold_for_approval?: boolean;
 
   // ---- Payment Tracker fields ----
   // All optional so every existing sales document stays valid without a
@@ -223,6 +226,11 @@ export class OutreachRepository {
     }
   }
 
+  /** Held (approve-by-hand) proposals created since `since`: the day's sales-entry list so far. */
+  async countHeldSince(orgId: OrgId, since: Date): Promise<number> {
+    return this.col.countDocuments({ org_id: orgMatch(orgId), hold_for_approval: true, created_at: { $gte: since } });
+  }
+
   async approve(id: string, orgId: OrgId, approvedBy: string): Promise<boolean> {
     try {
       const result = await this.col.updateOne(
@@ -252,8 +260,9 @@ export class OutreachRepository {
     });
     if (active > 0) return 0;
 
+    // Held proposals (sales-entry list) are released only by a person's Approve.
     const pending = await this.col
-      .find({ org_id: org, status: 'pending' }, { projection: { _id: 1 } })
+      .find({ org_id: org, status: 'pending', hold_for_approval: { $ne: true } }, { projection: { _id: 1 } })
       .sort({ created_at: 1 })
       .limit(Math.floor(limit))
       .toArray();

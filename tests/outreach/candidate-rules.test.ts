@@ -120,3 +120,26 @@ test('the batch limit counts only numbers that may be messaged', () => {
 test('cutoff date is 45 days back as YYYY-MM-DD', () => {
   assert.equal(cutoffDateFor(45, new Date('2026-12-23T08:00:00Z')), '2026-11-08');
 });
+
+// ── manual test week (Bud, 23 Dec): sales-entry drafts held, capped per day ──
+import { capSalesList, isSalesListOnly, salesListDailyLimit } from '../../src/outreach/outreach-candidate-rules';
+
+test('manual week: only numbers with no QuickBook import count as the sales-entry list', () => {
+  assert.equal(isSalesListOnly(sales('012345678')), true);
+  assert.equal(isSalesListOnly({ phone: '012345678', import_models: ['bulk-telegram', 'csv-import'] }), false);
+  assert.equal(isSalesListOnly(qb('012345678')), false);
+});
+
+test('manual week: at most the day\'s remaining sales-entry drafts; QuickBook numbers are not capped', () => {
+  const list = [sales('011111111'), qb('012222222'), sales('013333333'), sales('014444444'), qb('015555555')];
+  assert.deepEqual(capSalesList(list, 2).map(c => c.phone), ['011111111', '012222222', '013333333', '015555555']);
+  assert.deepEqual(capSalesList(list, 0).map(c => c.phone), ['012222222', '015555555']);
+  assert.deepEqual(capSalesList(list, -3).map(c => c.phone), ['012222222', '015555555']);
+});
+
+test('manual week: 15 a day unless OUTREACH_SALES_ENTRIES_DAILY says otherwise', () => {
+  assert.equal(salesListDailyLimit({}), 15);
+  assert.equal(salesListDailyLimit({ OUTREACH_SALES_ENTRIES_DAILY: '5' }), 5);
+  assert.equal(salesListDailyLimit({ OUTREACH_SALES_ENTRIES_DAILY: '0' }), 0);
+  assert.equal(salesListDailyLimit({ OUTREACH_SALES_ENTRIES_DAILY: 'lots' }), 15);
+});
