@@ -21,7 +21,6 @@ import { normalizeOrg, OrgId, PAYMENT_TRACKER_ORG } from '../outreach/orgs';
 import { OutreachSuppressionRepository, SuppressionKind, SuppressionStatus, SuppressionListQuery, reviewFrom, reviewAfter } from '../outreach/outreach-suppression-repository';
 import { generateBatch } from '../outreach/outreach-agent';
 import { formatPhoneDisplay, formatTelegramLink } from '../utils/phone-utils';
-import { getTodayDate, getZonedDayRangeUtc } from '../utils/time';
 import { currentMinutesInTz, isWithinHourRange } from '../utils/cron-time';
 import { getRegisteredOutreachScheduler } from '../scheduler/outreach-scheduler';
 import { getRegisteredHeartbeatWatchdogScheduler } from '../scheduler/heartbeat-watchdog-scheduler';
@@ -32,7 +31,7 @@ import { Logger } from '../utils/logger';
 import { notifyOutreachFailure, AlertKind } from '../outreach/outreach-alerts';
 import { notifyInboundReply } from '../outreach/inbound-alerts';
 import { InboundMessagesRepository } from '../database/inbound-messages-repository';
-import { claimNextSendable, wasContactedBefore } from '../outreach/outreach-candidate-rules';
+import { claimNextSendable, triedBefore } from '../outreach/outreach-candidate-rules';
 import DatabaseConnection from '../database/connection';
 import { ObjectId } from 'mongodb';
 
@@ -1001,8 +1000,8 @@ router.post('/claim', async (req: Request, res: Response) => {
     if (state.auto_approve) {
       await repo.approveNextPendingWindow(org, 'auto-approve', autoApproveWindow());
     }
-    // One message per number: a queued sales message for a number sent to
-    // before (any format) is set aside as skipped, and the next one is claimed.
+    // One attempt per number: a queued sales message for a number sent to or
+    // failed before (any format) is set aside as skipped, and the next one is claimed.
     const db = DatabaseConnection.getInstance().getDb();
     const proposal = await claimNextSendable(
       () => repo.claimNextApproved(org, LEASE_MS, async (expired) => {
@@ -1013,10 +1012,10 @@ router.post('/claim', async (req: Request, res: Response) => {
           Logger.error('lease-expired alert failed', err as Error);
         }
       }),
-      (p) => wasContactedBefore(db, org, p.customer_phone),
-      async (p) => {
-        await repo.skipClaimed(p._id!, org, 'contacted before (one message per number)');
-        Logger.info(`outreach claim org=${org}: set aside ${p._id} — number contacted before`);
+      (p) => triedBefore(db, org, p.customer_phone),
+      async (p, reason) => {
+        await repo.skipClaimed(p._id!, org, reason);
+        Logger.info(`outreach claim org=${org}: set aside ${p._id} — ${reason}`);
       }
     );
 
@@ -1051,8 +1050,8 @@ router.post('/:id/mark-sent', async (req: Request, res: Response) => {
 //
 // No auto-retry of any kind (2026-08): every failure — transient worker/network
 // blips included — is left `failed` as-is. New leads keep flowing in via the
-// normal claim queue; a failed proposal is never resurrected automatically. (A
-// human can still bring one back explicitly via /reapprove-deferred-today.)
+// normal claim queue; a failed proposal is never resurrected. One attempt per
+// number: the claim guard also sets aside any later message to a failed number.
 router.post('/:id/mark-failed', express.json(), async (req: Request, res: Response) => {
   try {
     const reason = (req.body?.reason as string) || 'unspecified worker failure';
@@ -1183,28 +1182,6 @@ router.get('/failed-numbers', async (req: Request, res: Response) => {
     res.json({ rows: enriched, total, counts });
   } catch (err) {
     Logger.error('failed-numbers list failed', err as Error);
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-// POST /crm/api/outreach/reapprove-deferred-today — bring today's send-timeout
-// and import-deferred failures back into the approved queue instead of
-// waiting out the 30-day deferred park. These reasons mean our own MTProto/
-// network connection failed mid-send, not that the number is unreachable
-// (see OutreachRepository.reapproveDeferredToday). Scoped to proposals
-// drafted today (Cambodia calendar day) so a stale backlog isn't dumped back
-// in all at once.
-router.post('/reapprove-deferred-today', express.json(), async (req: Request, res: Response) => {
-  try {
-    const org = resolveOrg(req);
-    const range = getZonedDayRangeUtc(getTodayDate('Asia/Phnom_Penh'), 'Asia/Phnom_Penh');
-    if (!range) { res.status(500).json({ error: 'failed to compute today\'s date range' }); return; }
-    const approver = getSessionUser(req) || 'reapprove-deferred';
-    const count = await new OutreachRepository().reapproveDeferredToday(org, approver, range.start);
-    Logger.info(`[outreach] reapprove-deferred-today org=${org} -> ${count} reapproved`);
-    res.json({ org, reapproved_count: count });
-  } catch (err) {
-    Logger.error('outreach reapprove-deferred-today failed', err as Error);
     res.status(500).json({ error: (err as Error).message });
   }
 });

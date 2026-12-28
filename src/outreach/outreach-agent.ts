@@ -21,8 +21,6 @@ export interface GenerateOptions {
   followerFilter?: string;
   phones?: string[];
   staleDays?: number;
-  /** Skip the suppression filter (used by the explicit backup-retry path). */
-  bypassSuppression?: boolean;
   /** Create proposals as 'approved' (workspace auto-approve is on) instead of 'pending'. */
   autoApprove?: boolean;
   /** Outreach workspace to draft for. Defaults to 'company'. */
@@ -95,10 +93,7 @@ async function selectCandidates(
     staleDays, opts.followerFilter, orgId, { sourceModels: listSourceModels(orgId) });
   // Pool numbers that may not be messaged are dropped silently, as before:
   // listing every already-contacted number would flood each scan's result.
-  // Backup-retry path (bypassSuppression): failures may be retried, but never
-  // a number already sent to.
-  const usable = opts.bypassSuppression ? { ...blocks, failed: new Set<string>() } : blocks;
-  const allowed = filterCandidates(candidates, usable, { explicit: false }).keep;
+  const allowed = filterCandidates(candidates, blocks, { explicit: false }).keep;
   // Sales-entry list: at most salesListDailyLimit() prepared per day, all held
   // for a person's Approve (manual test week).
   const capped = salesEntriesListOn(orgId)

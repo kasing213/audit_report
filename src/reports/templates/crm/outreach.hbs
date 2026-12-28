@@ -410,7 +410,6 @@
     <span class="spacer"></span>
     <button class="mode-btn" id="mode-btn" onclick="toggleAutoApprove()">Approve: Manual</button>
     <button class="pause-btn" id="pause-btn" onclick="togglePause()">Pause</button>
-    {{#unless isPaymentTracker}}<button class="btn btn-ghost" id="retry-deferred-btn" onclick="reapproveDeferredToday()" title="Re-approve today's send-timeout / import-deferred failures for this workspace so they retry once the daily cap resets. Skips genuinely bad numbers (privacy/invalid) — only our own crashes.">Retry deferred</button>{{/unless}}
   </div>
   <div class="outreach-top">
     <div class="status-tabs" id="status-tabs">
@@ -1071,25 +1070,6 @@
       if (resp.ok) refreshWorkerStatus();
       else showToast('Pause toggle failed', 'error');
     } catch { showToast('Pause toggle failed', 'error'); }
-  }
-
-  async function reapproveDeferredToday() {
-    if (!confirm(
-      "Re-approve today's send-timeout / import-deferred failures for this workspace?\n\n" +
-      'These will retry once the daily cap resets. Numbers that failed for a real ' +
-      'reason (privacy/invalid) are not touched.'
-    )) return;
-    try {
-      const resp = await fetch(API + '/reapprove-deferred-today', { method: 'POST', credentials: 'same-origin' });
-      if (resp.ok) {
-        const data = await resp.json();
-        showToast(
-          data.reapproved_count > 0 ? `Re-approved ${data.reapproved_count} for retry` : 'No deferred failures to retry today',
-          'success'
-        );
-        loadList();
-      } else showToast('Retry failed', 'error');
-    } catch { showToast('Retry failed', 'error'); }
   }
 
   async function toggleAutoApprove() {

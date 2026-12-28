@@ -22,14 +22,12 @@
  *               parked on a temporary cooldown clock and auto-reselected once it
  *               elapsed; 2026-08 dropped all automatic retry, so this is now
  *               PERMANENT like privacy/invalid — no clock, no auto-reselection.
- *               A human can still bring a specific proposal back via the
- *               reapprove-deferred-today route (OutreachRepository.reapproveDeferredToday).
  *   transient — our own infrastructure error (worker crash, mtproto blip, lease
  *               expiry) where the message never reached the customer and nothing
  *               about the number's reachability was learned. Does NOT suppress
- *               the phone — the failed proposal is simply left `failed` (no
- *               auto-requeue since 2026-08); the phone stays open to normal
- *               candidate generation.
+ *               the phone here, but since 2026-12 every failed attempt counts as
+ *               the number's one attempt (outreach-candidate-rules), so it is
+ *               not drafted again either; a person reviews it after 6 months.
  *
  * Collection: `outreach_suppressions`, unique on `customer_phone`.
  */
