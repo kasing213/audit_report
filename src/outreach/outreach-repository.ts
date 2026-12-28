@@ -275,29 +275,6 @@ export class OutreachRepository {
     return result.modifiedCount;
   }
 
-  /**
-   * Resurrect today's timeout / import-deferred failures back into the
-   * approved queue. These are our own MTProto/network blips (send timeout,
-   * Telegram throttling the contact import), not proof the number is dead —
-   * but since 2026-08 'deferred' is a permanent suppression kind with no auto
-   * retry (see outreach-suppression-repository.ts), this manual action is the
-   * ONLY way such a proposal gets another attempt. Operates on the proposal
-   * document directly (status only), bypassing the phone-level suppression
-   * ledger entirely — claimNextApproved doesn't consult it either.
-   */
-  async reapproveDeferredToday(orgId: OrgId, approvedBy: string, since: Date): Promise<number> {
-    const result = await this.col.updateMany(
-      {
-        org_id: orgMatch(orgId),
-        status: 'failed',
-        created_at: { $gte: since },
-        failed_reason: { $regex: /send timed out after \d+s|contact import deferred by telegram/i },
-      },
-      { $set: { status: 'approved', approved_at: new Date(), approved_by: approvedBy } }
-    );
-    return result.modifiedCount;
-  }
-
   async skip(id: string, orgId: OrgId, reason: string): Promise<boolean> {
     try {
       const result = await this.col.updateOne(

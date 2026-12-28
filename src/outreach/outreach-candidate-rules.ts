@@ -17,7 +17,6 @@
 import type { Db } from 'mongodb';
 import { phoneKeyRegexes, phoneKeys } from '../reports/dupe-flags';
 import { OrgId, DEFAULT_ORG, orgMatch } from './orgs';
-import { SUPPRESSING_KINDS, SUPPRESSING_STATUSES } from './outreach-suppression-repository';
 
 export const QUICKBOOK_MODELS = ['csv-import'];
 export const SALES_ENTRY_MODELS = ['bulk-telegram', 'bulk-paste', 'closesell-telegram', 'closesell-telegram:potential'];
@@ -73,7 +72,7 @@ export function listSourceModels(orgId: OrgId, env: NodeJS.ProcessEnv = process.
 export interface CandidateBlocks {
   contacted: Set<string>;  // ever sent to (once-only rule)
   queued: Set<string>;     // pending / approved / in flight now
-  failed: Set<string>;     // permanent send failures (privacy / invalid / deferred)
+  failed: Set<string>;     // any send that failed before (one attempt per number)
   recent: Set<string>;     // any activity after the cutoff, in any phone format
   booked: Set<string>;     // a close-sell that booked, in any phone format
 }
@@ -87,7 +86,7 @@ export type SkipReason =
   | 'no phone'
   | 'contacted before (one message per number)'
   | 'already queued'
-  | 'send failed before (unreachable)'
+  | 'send failed before (one attempt per number)'
   | 'active in the last 45 days'
   | 'two numbers in one field'
   | 'booked already'
@@ -99,7 +98,7 @@ const hits = (keys: string[], set: Set<string>) => keys.some(k => set.has(k));
 /**
  * Why a candidate may not be drafted, or null when it may. `explicit` is the
  * named-phones path (manual generate, QuickBook import): there only the
- * once-only rule and the queue apply, as before for everything else.
+ * one-attempt rule (sent or failed before) and the queue apply.
  */
 export function skipReason(c: Candidate, blocks: CandidateBlocks, opts: { explicit: boolean }): SkipReason | null {
   if (!c.phone || !c.phone.trim()) return 'no phone';
@@ -107,8 +106,8 @@ export function skipReason(c: Candidate, blocks: CandidateBlocks, opts: { explic
   if (keys.length === 0) return 'no phone';
   if (hits(keys, blocks.contacted)) return 'contacted before (one message per number)';
   if (hits(keys, blocks.queued)) return 'already queued';
+  if (hits(keys, blocks.failed)) return 'send failed before (one attempt per number)';
   if (opts.explicit) return null;
-  if (hits(keys, blocks.failed)) return 'send failed before (unreachable)';
   if (hits(keys, blocks.recent)) return 'active in the last 45 days';
   const fromQuickBook = (c.import_models || []).some(m => QUICKBOOK_MODELS.includes(m));
   if (!fromQuickBook) {
@@ -141,7 +140,7 @@ const BOOKED_NOTE = '(^|; )កក់=[1-9]';
 
 /**
  * Read-only: the blocking sets for a workspace, as phone keys. Named phones
- * (`explicit`) need only who was sent to and who is queued.
+ * (`explicit`) need only who was sent to, who failed and who is queued.
  */
 export async function loadCandidateBlocks(
   db: Db, orgId: OrgId, cutoffDate: string, opts: { explicit?: boolean } = {}
@@ -151,7 +150,7 @@ export async function loadCandidateBlocks(
   const phonesOnly = { 'customer.phone': 1 };
   const [proposals, suppressions, workerEvents, recentEvents, bookedEvents] = await Promise.all([
     db.collection('outreach_proposals')
-      .find({ org_id: org, type: { $ne: 'payment' }, status: { $in: ['sent', 'pending', 'approved', 'in_flight'] } })
+      .find({ org_id: org, type: { $ne: 'payment' }, status: { $in: ['sent', 'failed', 'pending', 'approved', 'in_flight'] } })
       .project<{ customer_phone: string; status: string }>({ customer_phone: 1, status: 1 }).toArray(),
     db.collection('outreach_suppressions')
       .find({ org_id: org }).project<{ customer_phone: string; failure_kind: string; status: string }>({ customer_phone: 1, failure_kind: 1, status: 1 }).toArray(),
@@ -172,10 +171,13 @@ export async function loadCandidateBlocks(
       ...suppressions.filter(s => s.failure_kind === 'contacted').map(s => s.customer_phone),
       ...workerEvents.map(e => e.customer?.phone),
     ]),
-    queued: toSet(proposals.filter(p => p.status !== 'sent').map(p => p.customer_phone)),
-    failed: opts.explicit ? new Set() : toSet(suppressions
-      .filter(s => (SUPPRESSING_KINDS as string[]).includes(s.failure_kind) && (SUPPRESSING_STATUSES as string[]).includes(s.status))
-      .map(s => s.customer_phone)),
+    queued: toSet(proposals.filter(p => p.status !== 'sent' && p.status !== 'failed').map(p => p.customer_phone)),
+    // One attempt per number: any failure counts, whatever its kind or status
+    // (our own outages and resolved rows too). Reviewed by a person after 6 months.
+    failed: toSet([
+      ...proposals.filter(p => p.status === 'failed').map(p => p.customer_phone),
+      ...suppressions.filter(s => s.failure_kind !== 'contacted').map(s => s.customer_phone),
+    ]),
     recent: toSet((recentEvents as Array<{ customer: { phone: string } }>).map(e => e.customer?.phone)),
     booked: toSet((bookedEvents as Array<{ customer: { phone: string } }>).map(e => e.customer?.phone)),
   };
@@ -200,20 +202,46 @@ export async function wasContactedBefore(db: Db, orgId: OrgId, phone: string): P
 }
 
 /**
+ * Read-only: did a send to this number fail before (any format, any kind)?
+ * One attempt per number, so a queued message for it is set aside at claim.
+ */
+export async function wasFailedBefore(db: Db, orgId: OrgId, phone: string): Promise<boolean> {
+  const regexes = phoneKeyRegexes(keysOf(phone));
+  if (regexes.length === 0) return false;
+  const org = orgMatch(orgId);
+  const anyPhone = (field: string) => ({ $or: regexes.map(r => ({ [field]: { $regex: r } })) });
+  const [proposal, ledger] = await Promise.all([
+    db.collection('outreach_proposals').findOne({ org_id: org, type: { $ne: 'payment' }, status: 'failed', ...anyPhone('customer_phone') }, { projection: { _id: 1 } }),
+    db.collection('outreach_suppressions').findOne({ org_id: org, failure_kind: { $ne: 'contacted' }, ...anyPhone('customer_phone') }, { projection: { _id: 1 } }),
+  ]);
+  return Boolean(proposal || ledger);
+}
+
+/** Why a queued sales message may not go out any more, or null when it may. */
+export async function triedBefore(db: Db, orgId: OrgId, phone: string): Promise<SkipReason | null> {
+  const [contacted, failed] = await Promise.all([wasContactedBefore(db, orgId, phone), wasFailedBefore(db, orgId, phone)]);
+  if (contacted) return 'contacted before (one message per number)';
+  if (failed) return 'send failed before (one attempt per number)';
+  return null;
+}
+
+/**
  * Claims the next message the worker may send: a sales message for a number
- * sent to before is set aside (skipped) and the next one is claimed. Payment
- * messages are not touched. At most `max` are set aside per claim.
+ * sent to or failed before is set aside (skipped) and the next one is claimed.
+ * Payment messages are not touched. At most `max` are set aside per claim.
  */
 export async function claimNextSendable<P extends { customer_phone: string; type?: string }>(
   claim: () => Promise<P | null>,
-  contactedBefore: (p: P) => Promise<boolean>,
-  setAside: (p: P) => Promise<void>,
+  blockedReason: (p: P) => Promise<string | null>,
+  setAside: (p: P, reason: string) => Promise<void>,
   max = 20
 ): Promise<P | null> {
   for (let i = 0; i <= max; i++) {
     const p = await claim();
-    if (!p || (p.type ?? 'sales') !== 'sales' || !(await contactedBefore(p))) return p;
-    await setAside(p);
+    if (!p || (p.type ?? 'sales') !== 'sales') return p;
+    const reason = await blockedReason(p);
+    if (!reason) return p;
+    await setAside(p, reason);
   }
   return null;
 }

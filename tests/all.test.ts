@@ -20,6 +20,7 @@ import './bulk/bulk-other-status.test';
 import './groups/closing-group.test';
 import './bot/launch-retry.test';
 import './outreach/candidate-rules.test';
+import './outreach/review-after.test';
 import './staff/staff-resolver.test';
 import './reports/follower-daily.test';
 import './reports/daily-excel.test';

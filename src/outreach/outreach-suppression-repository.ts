@@ -22,14 +22,12 @@
  *               parked on a temporary cooldown clock and auto-reselected once it
  *               elapsed; 2026-08 dropped all automatic retry, so this is now
  *               PERMANENT like privacy/invalid — no clock, no auto-reselection.
- *               A human can still bring a specific proposal back via the
- *               reapprove-deferred-today route (OutreachRepository.reapproveDeferredToday).
  *   transient — our own infrastructure error (worker crash, mtproto blip, lease
  *               expiry) where the message never reached the customer and nothing
  *               about the number's reachability was learned. Does NOT suppress
- *               the phone — the failed proposal is simply left `failed` (no
- *               auto-requeue since 2026-08); the phone stays open to normal
- *               candidate generation.
+ *               the phone here, but since 2026-12 every failed attempt counts as
+ *               the number's one attempt (outreach-candidate-rules), so it is
+ *               not drafted again either; a person reviews it after 6 months.
  *
  * Collection: `outreach_suppressions`, unique on `customer_phone`.
  */
@@ -91,6 +89,47 @@ export const CONTACTED_FOREVER = new Date('9999-12-31T00:00:00Z');
 export const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
 export const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
 
+/**
+ * Six months after a number was sent to, or last failed, it comes up for
+ * review: a person decides then whether it may be messaged again. A label
+ * only: no generation, claim or scheduler path reads it, so a number past its
+ * review date stays blocked until someone changes the rule on purpose.
+ */
+export const REVIEW_AFTER_MONTHS = 6;
+
+/** The date the review is counted from: the send for sent rows, the last failure otherwise. */
+export function reviewFrom(doc: Pick<OutreachSuppressionDocument, 'failure_kind' | 'contacted_at' | 'last_failed_at'>): Date | null {
+  const from = doc.failure_kind === 'contacted' ? doc.contacted_at : doc.last_failed_at;
+  return from ? new Date(from) : null;
+}
+
+/** `from` plus six calendar months, kept inside the month (31 Aug → 28 Feb), like Mongo's $dateAdd. */
+export function addMonthsUtc(from: Date, months: number): Date {
+  const d = new Date(from);
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, lastDay));
+  return d;
+}
+
+export function reviewAfter(doc: Pick<OutreachSuppressionDocument, 'failure_kind' | 'contacted_at' | 'last_failed_at'>): Date | null {
+  const from = reviewFrom(doc);
+  return from ? addMonthsUtc(from, REVIEW_AFTER_MONTHS) : null;
+}
+
+/** Mongo expression for reviewFrom(). */
+export const REVIEW_FROM_EXPR = { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] };
+
+/** Mongo filter for rows whose review date has come (same rule as reviewAfter; no date = not due). */
+export function dueForReviewFilter(now: Date = new Date()): Record<string, unknown> {
+  return { $expr: { $and: [
+    { $ne: [{ $ifNull: [REVIEW_FROM_EXPR, null] }, null] },
+    { $lte: [{ $dateAdd: { startDate: REVIEW_FROM_EXPR, unit: 'month', amount: REVIEW_AFTER_MONTHS } }, now] },
+  ] } };
+}
+
 // 'contacted' is lowest priority: it's not a failure at all, so any real
 // failure kind (even 'transient') on a formerly-contacted phone should win.
 // 'deferred' outranks 'transient' (a real refusal/timeout beats "we don't
@@ -147,6 +186,7 @@ export interface SuppressionListQuery {
   status?: SuppressionStatus;
   follower?: string;
   q?: string;
+  due?: boolean;   // only rows whose review date has come
   limit?: number;
   offset?: number;
 }
@@ -388,12 +428,19 @@ export class OutreachSuppressionRepository {
       const rx = new RegExp(query.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [{ customer_phone: rx }, { customer_name: rx }];
     }
+    if (query.due) Object.assign(filter, dueForReviewFilter());
 
     const limit = Math.min(Math.max(1, query.limit ?? 100), 500);
     const offset = Math.max(0, query.offset ?? 0);
 
     const [rows, total, countRows] = await Promise.all([
-      this.col.find(filter).sort({ last_failed_at: -1 }).skip(offset).limit(limit).toArray(),
+      // Due rows: by review date, oldest first, so the longest-waiting are never cut off by the limit.
+      query.due
+        ? this.col.aggregate<OutreachSuppressionDocument>([
+          { $match: filter }, { $addFields: { _review_from: REVIEW_FROM_EXPR } },
+          { $sort: { _review_from: 1, _id: 1 } }, { $skip: offset }, { $limit: limit }, { $project: { _review_from: 0 } },
+        ]).toArray()
+        : this.col.find(filter).sort({ last_failed_at: -1 }).skip(offset).limit(limit).toArray(),
       this.col.countDocuments(filter),
       this.col.aggregate<{ _id: SuppressionStatus; count: number }>([
         { $match: { org_id: orgMatch(orgId) } },

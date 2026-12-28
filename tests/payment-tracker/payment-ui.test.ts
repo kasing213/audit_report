@@ -86,7 +86,8 @@ test('Payment workspace renders payment controls and hides sales generation cont
 test('Company workspace keeps existing sales controls', async () => {
   const html = await renderOutreachForOrg('company');
   assert.match(html, /Generate/);
-  assert.match(html, /Retry deferred/);
+  // One attempt per number: failed sends are not retried, so no Retry deferred button.
+  assert.doesNotMatch(html, /Retry deferred/);
   assert.doesNotMatch(html, /Payment reminder wording/);
 });
 

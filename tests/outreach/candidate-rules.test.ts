@@ -62,11 +62,11 @@ test('one batch never holds the same number twice, even written two ways', () =>
   assert.deepEqual(r.skipped, [{ phone: '+85512345678', reason: 'same number twice in this batch' }]);
 });
 
-test('the pool skips permanent failures and numbers active since the cutoff in another format; named phones do not', () => {
+test('one attempt: a number that failed before is skipped on every path, named phones too; recent activity only limits the pool', () => {
   const blocks = { ...none(), failed: keys('011111111'), recent: keys('+85522222222') };
-  assert.equal(skipReason(qb('011111111'), blocks, { explicit: false }), 'send failed before (unreachable)');
+  assert.equal(skipReason(qb('011111111'), blocks, { explicit: false }), 'send failed before (one attempt per number)');
+  assert.equal(skipReason(qb('+85511111111'), blocks, { explicit: true }), 'send failed before (one attempt per number)');
   assert.equal(skipReason(qb('022222222'), blocks, { explicit: false }), 'active in the last 45 days');
-  assert.equal(skipReason(qb('011111111'), blocks, { explicit: true }), null);
   assert.equal(skipReason(qb('022222222'), blocks, { explicit: true }), null);
 });
 
@@ -81,27 +81,28 @@ test('sales-entry list leaves out booked customers (booking in any phone format)
 
 // ── last check when the worker claims a message ──
 
-test('claim: a queued sales message for a number sent to before is set aside, the next one is claimed', async () => {
-  const queue = [{ customer_phone: '+85511111111' }, { customer_phone: '+85522222222' }];
+test('claim: a queued sales message for a number sent to or failed before is set aside with its reason, the next one is claimed', async () => {
+  const queue = [{ customer_phone: '+85511111111' }, { customer_phone: '+85533333333' }, { customer_phone: '+85522222222' }];
   const setAside: string[] = [];
   const got = await claimNextSendable(
     async () => queue.shift() ?? null,
-    async p => p.customer_phone === '+85511111111',
-    async p => { setAside.push(p.customer_phone); },
+    async p => (p.customer_phone === '+85511111111' ? 'contacted before (one message per number)'
+      : p.customer_phone === '+85533333333' ? 'send failed before (one attempt per number)' : null),
+    async (p, reason) => { setAside.push(`${p.customer_phone} ${reason}`); },
   );
   assert.equal(got?.customer_phone, '+85522222222');
-  assert.deepEqual(setAside, ['+85511111111']);
+  assert.deepEqual(setAside, ['+85511111111 contacted before (one message per number)', '+85533333333 send failed before (one attempt per number)']);
 });
 
 test('claim: payment messages are never set aside; an empty queue gives nothing', async () => {
   const pay = { customer_phone: '+85511111111', type: 'payment' };
-  assert.equal(await claimNextSendable(async () => pay, async () => true, async () => { throw new Error('no'); }), pay);
-  assert.equal(await claimNextSendable(async () => null, async () => true, async () => {}), null);
+  assert.equal(await claimNextSendable(async () => pay, async () => 'x', async () => { throw new Error('no'); }), pay);
+  assert.equal(await claimNextSendable(async () => null, async () => 'x', async () => {}), null);
 });
 
 test('claim: stops after setting aside a bounded number in one claim', async () => {
   let claimed = 0;
-  const got = await claimNextSendable(async () => ({ customer_phone: `+8551000000${claimed++}` }), async () => true, async () => {}, 3);
+  const got = await claimNextSendable(async () => ({ customer_phone: `+8551000000${claimed++}` }), async () => 'x', async () => {}, 3);
   assert.equal(got, null);
   assert.equal(claimed, 4);
 });

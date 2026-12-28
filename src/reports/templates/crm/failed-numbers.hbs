@@ -35,7 +35,7 @@
   <span class="fn-pill">Active <b id="c-active">—</b></span>
   <span class="fn-pill">Exhausted <b id="c-exhausted">—</b></span>
   <span class="fn-pill">Resolved <b id="c-resolved">—</b></span>
-  <span class="fn-note">Numbers are never deleted. Privacy/invalid are parked permanently; deferred returns on its own date; transient is our own outage and never parks a number.</span>
+  <span class="fn-note">One message per number: sent and failed numbers stay here and are never messaged again on their own. "Review after" is 6 months after the send or the failure; then you decide whether to text them again (we switch it on for the numbers you pick).</span>
 </div>
 
 <div class="filters">
@@ -52,10 +52,18 @@
     <span class="filter-label">Kind</span>
     <select id="f-kind">
       <option value="">All</option>
+      <option value="contacted">Sent</option>
       <option value="privacy">Privacy</option>
       <option value="invalid">Invalid</option>
       <option value="deferred">Deferred</option>
       <option value="transient">Transient</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <span class="filter-label">Review</span>
+    <select id="f-due">
+      <option value="">Any date</option>
+      <option value="1">Due for review</option>
     </select>
   </div>
   <div class="filter-group search-wrap" style="flex:1">
@@ -78,8 +86,9 @@
 <script>
   const KIND_CLASS = {
     privacy: 'tag-stale-yellow', invalid: 'tag-stale-red',
-    deferred: 'tag-stale-blue', transient: 'tag',
+    deferred: 'tag-stale-blue', transient: 'tag', contacted: 'tag-stale-green',
   };
+  const KIND_LABEL = { contacted: 'sent' };
   const STATUS_CLASS = { active: 'tag-stale-yellow', exhausted: 'tag-stale-red', resolved: 'tag-stale-green' };
 
   function fmtDate(v) {
@@ -99,20 +108,18 @@
     const phone = r.telegram_link
       ? '<a class="phone-link" href="' + esc(r.telegram_link) + '" target="_blank" rel="noopener">' + esc(r.phone_display) + '</a>'
       : esc(r.phone_display);
-    // Only 'deferred' has a return date. Privacy/invalid are permanent parks
-    // (next_retry_at is null), and transient never parks the number at all.
-    const retries = r.failure_kind === 'privacy' ? (r.retries_used + '/3') : '—';
-    const nextRetry = r.failure_kind === 'deferred' && r.status === 'active'
-      ? fmtDate(r.next_retry_at) : '—';
+    // Review after: 6 months after the send (sent rows) or the last failure.
+    // A label only; nothing is re-sent when it comes.
+    const due = r.review_after && new Date(r.review_after) <= new Date();
+    const review = fmtDate(r.review_after) + (due ? ' ' + tag('tag-stale-yellow', 'due') : '');
     return '<tr>'
       + '<td>' + phone + '</td>'
       + '<td class="customer-name">' + esc(r.customer_name || 'Unknown') + '</td>'
       + '<td>' + esc(r.follower || '—') + '</td>'
-      + '<td class="fn-kind">' + tag(KIND_CLASS[r.failure_kind] || 'tag', r.failure_kind) + '</td>'
+      + '<td class="fn-kind">' + tag(KIND_CLASS[r.failure_kind] || 'tag', KIND_LABEL[r.failure_kind] || r.failure_kind) + '</td>'
       + '<td class="fn-status">' + tag(STATUS_CLASS[r.status] || 'tag', r.status) + '</td>'
-      + '<td class="retry-cell">' + retries + '</td>'
-      + '<td class="retry-cell">' + nextRetry + '</td>'
-      + '<td>' + fmtDate(r.last_failed_at) + '</td>'
+      + '<td>' + fmtDate(r.review_from) + '</td>'
+      + '<td>' + review + '</td>'
       + '<td class="reason-text" title="' + esc(r.last_failed_reason) + '">' + esc(r.last_failed_reason) + '</td>'
       + '</tr>';
   }
@@ -130,7 +137,7 @@
     }
     const head = '<thead><tr>'
       + '<th>Phone</th><th>Name</th><th>Follower</th><th>Kind</th><th>Status</th>'
-      + '<th>Retries</th><th>Next retry</th><th>Last failed</th><th>Reason</th>'
+      + '<th>Sent / failed on</th><th>Review after</th><th>Reason</th>'
       + '</tr></thead>';
     body.innerHTML = '<div class="table-wrap"><table class="customer-table">'
       + head + '<tbody>' + data.rows.map(rowHtml).join('') + '</tbody></table></div>'
@@ -145,6 +152,7 @@
     if (status) params.set('status', status);
     if (kind) params.set('kind', kind);
     if (q) params.set('q', q);
+    if (document.getElementById('f-due').value) params.set('due', '1');
     params.set('limit', '300');
 
     document.getElementById('fn-body').innerHTML = '<div class="loading"><div class="spinner"></div> Loading…</div>';
@@ -161,6 +169,7 @@
   let qTimer = null;
   document.getElementById('f-status').addEventListener('change', load);
   document.getElementById('f-kind').addEventListener('change', load);
+  document.getElementById('f-due').addEventListener('change', load);
   document.getElementById('btn-refresh').addEventListener('click', load);
   document.getElementById('f-q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(load, 300); });
   load();
