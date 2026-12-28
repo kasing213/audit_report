@@ -91,6 +91,42 @@ export const CONTACTED_FOREVER = new Date('9999-12-31T00:00:00Z');
 export const SUPPRESSING_KINDS: SuppressionKind[] = ['privacy', 'invalid', 'deferred'];
 export const SUPPRESSING_STATUSES: SuppressionStatus[] = ['active', 'exhausted'];
 
+/**
+ * Six months after a number was sent to, or last failed, it comes up for
+ * review: a person decides then whether it may be messaged again. A label
+ * only: no generation, claim or scheduler path reads it, so a number past its
+ * review date stays blocked until someone changes the rule on purpose.
+ */
+export const REVIEW_AFTER_MONTHS = 6;
+
+/** The date the review is counted from: the send for sent rows, the last failure otherwise. */
+export function reviewFrom(doc: Pick<OutreachSuppressionDocument, 'failure_kind' | 'contacted_at' | 'last_failed_at'>): Date | null {
+  const from = doc.failure_kind === 'contacted' ? doc.contacted_at : doc.last_failed_at;
+  return from ? new Date(from) : null;
+}
+
+/** `from` plus six calendar months, kept inside the month (31 Aug → 28 Feb), like Mongo's $dateAdd. */
+export function addMonthsUtc(from: Date, months: number): Date {
+  const d = new Date(from);
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, lastDay));
+  return d;
+}
+
+export function reviewAfter(doc: Pick<OutreachSuppressionDocument, 'failure_kind' | 'contacted_at' | 'last_failed_at'>): Date | null {
+  const from = reviewFrom(doc);
+  return from ? addMonthsUtc(from, REVIEW_AFTER_MONTHS) : null;
+}
+
+/** Mongo filter for rows whose review date has come (same rule as reviewAfter). */
+export function dueForReviewFilter(now: Date = new Date()): Record<string, unknown> {
+  const from = { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] };
+  return { $expr: { $lte: [{ $dateAdd: { startDate: from, unit: 'month', amount: REVIEW_AFTER_MONTHS } }, now] } };
+}
+
 // 'contacted' is lowest priority: it's not a failure at all, so any real
 // failure kind (even 'transient') on a formerly-contacted phone should win.
 // 'deferred' outranks 'transient' (a real refusal/timeout beats "we don't
@@ -147,6 +183,7 @@ export interface SuppressionListQuery {
   status?: SuppressionStatus;
   follower?: string;
   q?: string;
+  due?: boolean;   // only rows whose review date has come
   limit?: number;
   offset?: number;
 }
@@ -388,6 +425,7 @@ export class OutreachSuppressionRepository {
       const rx = new RegExp(query.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [{ customer_phone: rx }, { customer_name: rx }];
     }
+    if (query.due) Object.assign(filter, dueForReviewFilter());
 
     const limit = Math.min(Math.max(1, query.limit ?? 100), 500);
     const offset = Math.max(0, query.offset ?? 0);

@@ -12,6 +12,8 @@ import { buildStaleCustomersPipeline } from '../database/aggregations';
 import type { CustomerCase } from '../database/models';
 import { cutoffDateFor, filterCandidates, listSourceModels, loadCandidateBlocks, salesListDailyLimit } from '../outreach/outreach-candidate-rules';
 import { DEFAULT_STATIC_MESSAGE } from '../outreach/static-template';
+import { REVIEW_AFTER_MONTHS, dueForReviewFilter, reviewAfter } from '../outreach/outreach-suppression-repository';
+import { orgMatch } from '../outreach/orgs';
 
 async function main(): Promise<void> {
   const uri = process.env.DATABASE_URL;
@@ -22,7 +24,19 @@ async function main(): Promise<void> {
   try {
     const db = client.db();
     const blocks = await loadCandidateBlocks(db, 'company', cutoffDateFor(staleDays));
-    console.log(`Never message again (sent before): ${blocks.contacted.size} numbers; queued now: ${blocks.queued.size}`);
+    console.log(`Never message again (sent before): ${blocks.contacted.size} numbers; failed before: ${blocks.failed.size}; queued now: ${blocks.queued.size}`);
+    // Review after (6 months): a label for the person deciding, never a gate.
+    const ledger = db.collection('outreach_suppressions');
+    for (const [label, kind] of [['sent', { failure_kind: 'contacted' }], ['failed', { failure_kind: { $ne: 'contacted' }, status: { $ne: 'resolved' } }]] as const) {
+      const match = { org_id: orgMatch('company'), ...kind };
+      const [rows, due, next] = await Promise.all([
+        ledger.countDocuments(match),
+        ledger.countDocuments({ ...match, ...dueForReviewFilter() }),
+        ledger.find(match).project({ failure_kind: 1, contacted_at: 1, last_failed_at: 1 }).toArray(),
+      ]);
+      const dates = next.map(d => reviewAfter(d as any)).filter((d): d is Date => !!d && d > new Date()).sort((a, b) => +a - +b);
+      console.log(`Review after ${REVIEW_AFTER_MONTHS} months, ${label}: ${rows} in the list, ${due} due now, next comes due ${dates[0]?.toISOString().slice(0, 10) ?? 'none'}`);
+    }
     for (const [label, env] of [['list OFF (as it runs)', {}], ['list ON (OUTREACH_SALES_ENTRIES=on)', { OUTREACH_SALES_ENTRIES: 'on' }]] as const) {
       const pool = await db.collection('leads_events')
         .aggregate<CustomerCase>(buildStaleCustomersPipeline(staleDays, undefined, 'company', listSourceModels('company', env as NodeJS.ProcessEnv)))

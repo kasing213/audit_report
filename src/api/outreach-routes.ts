@@ -18,7 +18,7 @@ import { PaymentSourceRepository } from '../payment-tracker/payment-source-repos
 import { PaymentTemplateRepository, isPaymentTemplateActive } from '../payment-tracker/payment-template-repository';
 import { renderPaymentTemplate } from '../payment-tracker/payment-template';
 import { normalizeOrg, OrgId, PAYMENT_TRACKER_ORG } from '../outreach/orgs';
-import { OutreachSuppressionRepository, SuppressionKind, SuppressionStatus, SuppressionListQuery } from '../outreach/outreach-suppression-repository';
+import { OutreachSuppressionRepository, SuppressionKind, SuppressionStatus, SuppressionListQuery, reviewFrom, reviewAfter } from '../outreach/outreach-suppression-repository';
 import { generateBatch } from '../outreach/outreach-agent';
 import { formatPhoneDisplay, formatTelegramLink } from '../utils/phone-utils';
 import { getTodayDate, getZonedDayRangeUtc } from '../utils/time';
@@ -1160,6 +1160,7 @@ router.get('/failed-numbers', async (req: Request, res: Response) => {
     if (req.query.status) query.status = req.query.status as SuppressionStatus;
     if (req.query.follower) query.follower = req.query.follower as string;
     if (req.query.q) query.q = req.query.q as string;
+    if (req.query.due === '1') query.due = true;
 
     const { rows, total, counts } = await new OutreachSuppressionRepository().list(query, org);
     const enriched = rows.map((r) => ({
@@ -1175,6 +1176,9 @@ router.get('/failed-numbers', async (req: Request, res: Response) => {
       last_failed_at: r.last_failed_at,
       last_failed_reason: r.last_failed_reason,
       first_failed_at: r.first_failed_at,
+      contacted_at: r.contacted_at ?? null,
+      review_from: reviewFrom(r),
+      review_after: reviewAfter(r),
     }));
     res.json({ rows: enriched, total, counts });
   } catch (err) {
