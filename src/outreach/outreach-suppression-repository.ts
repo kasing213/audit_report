@@ -119,10 +119,15 @@ export function reviewAfter(doc: Pick<OutreachSuppressionDocument, 'failure_kind
   return from ? addMonthsUtc(from, REVIEW_AFTER_MONTHS) : null;
 }
 
-/** Mongo filter for rows whose review date has come (same rule as reviewAfter). */
+/** Mongo expression for reviewFrom(). */
+export const REVIEW_FROM_EXPR = { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] };
+
+/** Mongo filter for rows whose review date has come (same rule as reviewAfter; no date = not due). */
 export function dueForReviewFilter(now: Date = new Date()): Record<string, unknown> {
-  const from = { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] };
-  return { $expr: { $lte: [{ $dateAdd: { startDate: from, unit: 'month', amount: REVIEW_AFTER_MONTHS } }, now] } };
+  return { $expr: { $and: [
+    { $ne: [{ $ifNull: [REVIEW_FROM_EXPR, null] }, null] },
+    { $lte: [{ $dateAdd: { startDate: REVIEW_FROM_EXPR, unit: 'month', amount: REVIEW_AFTER_MONTHS } }, now] },
+  ] } };
 }
 
 // 'contacted' is lowest priority: it's not a failure at all, so any real
@@ -429,8 +434,13 @@ export class OutreachSuppressionRepository {
     const offset = Math.max(0, query.offset ?? 0);
 
     const [rows, total, countRows] = await Promise.all([
-      // Due rows: oldest first, so the longest-waiting are never cut off by the limit.
-      this.col.find(filter).sort({ last_failed_at: query.due ? 1 : -1 }).skip(offset).limit(limit).toArray(),
+      // Due rows: by review date, oldest first, so the longest-waiting are never cut off by the limit.
+      query.due
+        ? this.col.aggregate<OutreachSuppressionDocument>([
+          { $match: filter }, { $addFields: { _review_from: REVIEW_FROM_EXPR } },
+          { $sort: { _review_from: 1, _id: 1 } }, { $skip: offset }, { $limit: limit }, { $project: { _review_from: 0 } },
+        ]).toArray()
+        : this.col.find(filter).sort({ last_failed_at: -1 }).skip(offset).limit(limit).toArray(),
       this.col.countDocuments(filter),
       this.col.aggregate<{ _id: SuppressionStatus; count: number }>([
         { $match: { org_id: orgMatch(orgId) } },

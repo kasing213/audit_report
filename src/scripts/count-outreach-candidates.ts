@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     console.log(`Never message again (sent before): ${blocks.contacted.size} numbers; failed before: ${blocks.failed.size}; queued now: ${blocks.queued.size}`);
     // Review after (6 months): a label for the person deciding, never a gate.
     const ledger = db.collection('outreach_suppressions');
-    for (const [label, kind] of [['sent', { failure_kind: 'contacted' }], ['failed', { failure_kind: { $ne: 'contacted' }, status: { $ne: 'resolved' } }]] as const) {
+    for (const [label, kind] of [['sent', { failure_kind: 'contacted' }], ['failed', { failure_kind: { $ne: 'contacted' } }]] as const) {
       const match = { org_id: orgMatch('company'), ...kind };
       const [rows, due, next] = await Promise.all([
         ledger.countDocuments(match),

@@ -27,8 +27,11 @@ test('review after: no date when the row has none', () => {
 
 test('due filter: sent rows count from the send, others from the last failure, 6 months', () => {
   const now = d('2027-01-20T00:00:00Z');
-  assert.deepEqual(dueForReviewFilter(now), { $expr: { $lte: [{ $dateAdd: {
-    startDate: { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] }, unit: 'month', amount: 6 } }, now] } });
+  const from = { $cond: [{ $eq: ['$failure_kind', 'contacted'] }, '$contacted_at', '$last_failed_at'] };
+  assert.deepEqual(dueForReviewFilter(now), { $expr: { $and: [
+    { $ne: [{ $ifNull: [from, null] }, null] },
+    { $lte: [{ $dateAdd: { startDate: from, unit: 'month', amount: 6 } }, now] },
+  ] } });
 });
 
 // A fake db: one number sent to in 2020, failures of every kind in 2020 (years

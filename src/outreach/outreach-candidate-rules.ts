@@ -219,8 +219,9 @@ export async function wasFailedBefore(db: Db, orgId: OrgId, phone: string): Prom
 
 /** Why a queued sales message may not go out any more, or null when it may. */
 export async function triedBefore(db: Db, orgId: OrgId, phone: string): Promise<SkipReason | null> {
-  if (await wasContactedBefore(db, orgId, phone)) return 'contacted before (one message per number)';
-  if (await wasFailedBefore(db, orgId, phone)) return 'send failed before (one attempt per number)';
+  const [contacted, failed] = await Promise.all([wasContactedBefore(db, orgId, phone), wasFailedBefore(db, orgId, phone)]);
+  if (contacted) return 'contacted before (one message per number)';
+  if (failed) return 'send failed before (one attempt per number)';
   return null;
 }
 

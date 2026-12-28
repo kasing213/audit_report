@@ -1005,7 +1005,16 @@ router.post('/claim', async (req: Request, res: Response) => {
     const db = DatabaseConnection.getInstance().getDb();
     const proposal = await claimNextSendable(
       () => repo.claimNextApproved(org, LEASE_MS, async (expired) => {
-        // Capped re-leases that finally flip to failed call this hook.
+        // Capped re-leases that finally flip to failed call this hook. A sales
+        // number gets its ledger row too, so the one-attempt block is visible
+        // on Failed Numbers with a review date (not a hidden block).
+        if (org !== PAYMENT_TRACKER_ORG && (expired.type ?? 'sales') === 'sales') {
+          try {
+            await salesSideEffects().recordFailure(expired, org, 'lease expired without resolution (3rd attempt)');
+          } catch (err) {
+            Logger.error('lease-expired ledger row failed', err as Error);
+          }
+        }
         try {
           await notifyOutreachFailure(expired, 'lease-expired', { reason: 'lease expired without resolution (3rd attempt)' });
         } catch (err) {
