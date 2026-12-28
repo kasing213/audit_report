@@ -431,7 +431,8 @@ export class OutreachSuppressionRepository {
     const offset = Math.max(0, query.offset ?? 0);
 
     const [rows, total, countRows] = await Promise.all([
-      this.col.find(filter).sort({ last_failed_at: -1 }).skip(offset).limit(limit).toArray(),
+      // Due rows: oldest first, so the longest-waiting are never cut off by the limit.
+      this.col.find(filter).sort({ last_failed_at: query.due ? 1 : -1 }).skip(offset).limit(limit).toArray(),
       this.col.countDocuments(filter),
       this.col.aggregate<{ _id: SuppressionStatus; count: number }>([
         { $match: { org_id: orgMatch(orgId) } },
