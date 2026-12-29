@@ -96,6 +96,15 @@ const keysOf = (phone: string | null | undefined) => phoneKeys(phone);
 const hits = (keys: string[], set: Set<string>) => keys.some(k => set.has(k));
 
 /**
+ * The owner's own Telegram number (Bud, 2026-12-29), for test sends. Exempt
+ * from the one-attempt rule only when named on purpose (Test on me, typed in)
+ * and at claim; the automatic scan still blocks it like any other number.
+ */
+export const OWNER_TEST_PHONES = ['+85570597666'];
+const OWNER_TEST_KEYS = new Set(OWNER_TEST_PHONES.flatMap(p => keysOf(p)));
+export const isOwnerTestPhone = (phone: string | null | undefined) => hits(keysOf(phone), OWNER_TEST_KEYS);
+
+/**
  * Why a candidate may not be drafted, or null when it may. `explicit` is the
  * named-phones path (manual generate, QuickBook import): there only the
  * one-attempt rule (sent or failed before) and the queue apply.
@@ -104,6 +113,7 @@ export function skipReason(c: Candidate, blocks: CandidateBlocks, opts: { explic
   if (!c.phone || !c.phone.trim()) return 'no phone';
   const keys = keysOf(c.phone);
   if (keys.length === 0) return 'no phone';
+  if (opts.explicit && hits(keys, OWNER_TEST_KEYS)) return hits(keys, blocks.queued) ? 'already queued' : null;
   if (hits(keys, blocks.contacted)) return 'contacted before (one message per number)';
   if (hits(keys, blocks.queued)) return 'already queued';
   if (hits(keys, blocks.failed)) return 'send failed before (one attempt per number)';
@@ -219,6 +229,7 @@ export async function wasFailedBefore(db: Db, orgId: OrgId, phone: string): Prom
 
 /** Why a queued sales message may not go out any more, or null when it may. */
 export async function triedBefore(db: Db, orgId: OrgId, phone: string): Promise<SkipReason | null> {
+  if (isOwnerTestPhone(phone)) return null; // drafted only on purpose (see OWNER_TEST_PHONES)
   const [contacted, failed] = await Promise.all([wasContactedBefore(db, orgId, phone), wasFailedBefore(db, orgId, phone)]);
   if (contacted) return 'contacted before (one message per number)';
   if (failed) return 'send failed before (one attempt per number)';
