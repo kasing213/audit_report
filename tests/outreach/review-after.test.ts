@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addMonthsUtc, dueForReviewFilter, reviewAfter, reviewFrom } from '../../src/outreach/outreach-suppression-repository';
-import { loadCandidateBlocks, skipReason, triedBefore, wasContactedBefore, wasFailedBefore } from '../../src/outreach/outreach-candidate-rules';
+import { isOwnerTestPhone, loadCandidateBlocks, skipReason, triedBefore, wasContactedBefore, wasFailedBefore } from '../../src/outreach/outreach-candidate-rules';
+import { phoneKeys } from '../../src/reports/dupe-flags';
 
 const d = (s: string) => new Date(s);
 const iso = (x: Date | null) => x?.toISOString().slice(0, 10) ?? null;
@@ -93,4 +94,15 @@ test('claim guard: a queued message to a number that failed before is set aside;
   assert.equal(await triedBefore(db, 'personal', '012000001'), 'contacted before (one message per number)');
   assert.equal(await triedBefore(db, 'personal', '012000009'), null);
   assert.equal(await wasFailedBefore(db, 'company', '012000001'), false);
+});
+
+test('owner test number: sent before, still allowed when named on purpose and at claim; the automatic scan and other numbers stay blocked', async () => {
+  const owner = phoneKeys('+85570597666');
+  const blocks = { contacted: new Set([...owner, ...phoneKeys('011228226')]), queued: new Set<string>(), failed: new Set<string>(), recent: new Set<string>(), booked: new Set<string>() };
+  assert.equal(isOwnerTestPhone('070 597 666'), true);
+  assert.equal(skipReason({ phone: '070597666' }, blocks, { explicit: true }), null);
+  assert.equal(skipReason({ phone: '+85570597666' }, blocks, { explicit: false }), 'contacted before (one message per number)');
+  assert.equal(skipReason({ phone: '011228226' }, blocks, { explicit: true }), 'contacted before (one message per number)');
+  assert.equal(skipReason({ phone: '070597666' }, { ...blocks, queued: new Set(owner) }, { explicit: true }), 'already queued');
+  assert.equal(await triedBefore(fakeDb(), 'company', '+85570597666'), null);
 });

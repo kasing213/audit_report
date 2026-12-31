@@ -424,7 +424,7 @@
     {{#unless isPaymentTracker}}
     <div class="generate-bar">
       <input type="number" id="gen-limit" value="20" min="1" max="50" style="width:70px" title="Max proposals to create">
-      <button class="btn btn-ghost" onclick="openTestPrompt()">Test on me (kasing / Chan kasing)</button>
+      <button class="btn btn-ghost" onclick="openTestPrompt()">Test on me (kasing)</button>
       <button class="btn btn-primary" id="gen-batch-btn" onclick="generateBatch()">Generate batch</button>
       <button class="btn btn-ghost" style="color:var(--red);border-color:var(--red)" onclick="clearAll()">Clear all</button>
     </div>
@@ -975,8 +975,8 @@
   }
 
   async function openTestPrompt() {
-    if (!confirm('Generate drafts targeted at kasing (+85570597666) and Chan kasing (+85511228226)?')) return;
-    await postGenerate({ phones: ['+85570597666', '+85511228226'] });
+    if (!confirm('Generate a test draft to kasing (+85570597666)?')) return;
+    await postGenerate({ phones: ['+85570597666'] });
   }
 
   async function postGenerate(body) {
